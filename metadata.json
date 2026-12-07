@@ -1,0 +1,6 @@
+{
+  "name": "FORMA",
+  "description": "Sistema de visualización 3D de FORMA para modelos GLB, GLTF, STL y OBJ con soporte de materiales MTL, texturas, escala adaptable y almacenamiento en Firebase Storage.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

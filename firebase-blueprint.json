@@ -1,0 +1,427 @@
+{
+  "entities": {
+    "ViewerSettings": {
+      "title": "ViewerSettings",
+      "description": "Studio viewport presentation configuration (background, grid, shadows, exposure, unit, and scale).",
+      "type": "object",
+      "properties": {
+        "backgroundPreset": {
+          "type": "string",
+          "enum": ["white", "light_gray", "dark_gray", "black", "lavender", "violet", "blue", "custom"]
+        },
+        "backgroundColor": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "showGrid": { "type": "boolean" },
+        "shadowsEnabled": { "type": "boolean" },
+        "shadowIntensity": { "type": "number" },
+        "shadowSoftness": { "type": "number" },
+        "exposure": { "type": "number" },
+        "sourceUnit": {
+          "type": "string",
+          "enum": ["auto", "mm", "cm", "m", "in", "ft"]
+        },
+        "scaleFactor": { "type": "number" }
+      },
+      "required": [
+        "backgroundPreset",
+        "backgroundColor",
+        "showGrid",
+        "shadowsEnabled",
+        "shadowIntensity",
+        "shadowSoftness",
+        "exposure",
+        "sourceUnit",
+        "scaleFactor"
+      ]
+    },
+    "CameraSettings": {
+      "title": "CameraSettings",
+      "description": "Saved initial camera state (position, target, distance, FOV).",
+      "type": "object",
+      "properties": {
+        "position": { "type": "array" },
+        "target": { "type": "array" },
+        "distance": { "type": "number" },
+        "fov": { "type": "number" },
+        "hasCustomInitialView": { "type": "boolean" }
+      },
+      "required": ["position", "target", "distance", "fov", "hasCustomInitialView"]
+    },
+    "LightingSettings": {
+      "title": "LightingSettings",
+      "description": "Real-time studio directional key light and fill light configuration.",
+      "type": "object",
+      "properties": {
+        "keyEnabled": { "type": "boolean" },
+        "keyIntensity": { "type": "number" },
+        "keyColor": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "keyAzimuth": { "type": "number" },
+        "keyElevation": { "type": "number" },
+        "keyCastShadows": { "type": "boolean" },
+        "fillEnabled": { "type": "boolean" },
+        "fillIntensity": { "type": "number" },
+        "fillColor": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        }
+      },
+      "required": [
+        "keyEnabled",
+        "keyIntensity",
+        "keyColor",
+        "keyAzimuth",
+        "keyElevation",
+        "keyCastShadows",
+        "fillEnabled",
+        "fillIntensity",
+        "fillColor"
+      ]
+    },
+    "EnvironmentSettings": {
+      "title": "EnvironmentSettings",
+      "description": "Studio IBL reflection environment preset, intensity, and rotation.",
+      "type": "object",
+      "properties": {
+        "preset": {
+          "type": "string",
+          "enum": ["studio_soft", "studio_contrast", "studio_neutral"]
+        },
+        "intensity": { "type": "number" },
+        "rotationDeg": { "type": "number" }
+      },
+      "required": ["preset", "intensity", "rotationDeg"]
+    },
+    "ModelProject": {
+      "title": "ModelProject",
+      "description": "Editor workspace and draft state for a 3D presentation project. Original 3D files and folder attachments live in Firebase Storage.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shareUsername": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "shareId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studioVersion": { "type": "number" },
+        "isPublic": { "type": "boolean" },
+        "publicationStatus": {
+          "type": "string",
+          "enum": ["draft", "published", "pending_changes", "publish_error"]
+        },
+        "draftVersion": { "type": "number" },
+        "publishedVersion": { "type": "number" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 64 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "documentation": { "type": "string", "maxLength": 4000 },
+        "format": { "type": "string", "enum": ["glb", "gltf", "stl", "obj"] },
+        "sourceUnit": { "type": "string", "enum": ["auto", "mm", "cm", "m", "in", "ft"] },
+        "scaleFactor": { "type": "number" },
+        "orientationProfile": {
+          "type": "string",
+          "enum": ["blender_z_up", "threejs_y_up", "original", "custom"]
+        },
+        "rotationX": { "type": "number" },
+        "rotationY": { "type": "number" },
+        "rotationZ": { "type": "number" },
+        "centerModel": { "type": "boolean" },
+        "alignToBase": { "type": "boolean" },
+        "stlColor": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^$|^#[0-9a-fA-F]{6}$"
+        },
+        "storagePrefix": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "primaryFileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "primaryFilePath": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "primaryStoragePath": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "primaryDownloadUrl": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "primarySizeBytes": { "type": "number" },
+        "hasMtl": { "type": "boolean" },
+        "companionCount": { "type": "number" },
+        "meshCount": { "type": "number" },
+        "vertexCount": { "type": "number" },
+        "triangleCount": { "type": "number" },
+        "boundsWidth": { "type": "number" },
+        "boundsHeight": { "type": "number" },
+        "boundsDepth": { "type": "number" },
+        "viewerSettings": { "$ref": "#/entities/ViewerSettings" },
+        "cameraSettings": { "$ref": "#/entities/CameraSettings" },
+        "lightingSettings": { "$ref": "#/entities/LightingSettings" },
+        "environmentSettings": { "$ref": "#/entities/EnvironmentSettings" },
+        "publishedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "ownerId", "shareUsername", "isPublic", "name", "description", "documentation",
+        "format", "sourceUnit", "scaleFactor", "orientationProfile", "rotationX", "rotationY",
+        "rotationZ", "centerModel", "alignToBase", "stlColor", "storagePrefix",
+        "primaryFileName", "primaryFilePath", "primaryStoragePath", "primaryDownloadUrl",
+        "primarySizeBytes", "hasMtl", "companionCount", "meshCount", "vertexCount",
+        "triangleCount", "boundsWidth", "boundsHeight", "boundsDepth", "createdAt", "updatedAt"
+      ]
+    },
+    "ModelProjectAsset": {
+      "title": "ModelProjectAsset",
+      "description": "Reference record for an individual 3D model file stored in Firebase Storage.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isPublic": { "type": "boolean" },
+        "role": { "type": "string", "enum": ["model", "material", "texture", "buffer"] },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "relativePath": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "storagePath": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "downloadUrl": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "sizeBytes": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "projectId", "ownerId", "isPublic", "role", "fileName",
+        "relativePath", "storagePath", "downloadUrl", "mimeType", "sizeBytes", "createdAt"
+      ]
+    },
+    "ProjectFolder": {
+      "title": "ProjectFolder",
+      "description": "Custom documentation folder created by the project editor.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "icon": {
+          "type": "string",
+          "enum": ["folder", "layers", "file-text", "image", "compass", "book", "sparkles"]
+        },
+        "order": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "projectId", "ownerId", "name", "icon", "order", "createdAt", "updatedAt"]
+    },
+    "FolderItem": {
+      "title": "FolderItem",
+      "description": "Documentation item inside a project folder (PDF, image/render/photo in Firebase Storage, or rich explanatory text).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "folderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "type": { "type": "string", "enum": ["pdf", "image", "render", "photo", "text"] },
+        "storagePath": { "type": "string", "maxLength": 400 },
+        "downloadUrl": { "type": "string", "maxLength": 2048 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "sizeBytes": { "type": "number" },
+        "title": { "type": "string", "maxLength": 160 },
+        "content": { "type": "string", "maxLength": 20000 },
+        "allowDownload": { "type": "boolean" },
+        "order": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "projectId", "folderId", "ownerId", "name", "type", "storagePath",
+        "downloadUrl", "mimeType", "sizeBytes", "title", "content", "allowDownload",
+        "order", "createdAt", "updatedAt"
+      ]
+    },
+    "PublishedProject": {
+      "title": "PublishedProject",
+      "description": "Immutable-link public presentation snapshot rendered to unauthenticated visitors at /p/:shareId.",
+      "type": "object",
+      "properties": {
+        "shareId": { "type": "string", "minLength": 8, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shareUsername": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9_\\-]+$" },
+        "isPublished": { "type": "boolean" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 64 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "documentation": { "type": "string", "maxLength": 4000 },
+        "format": { "type": "string", "enum": ["glb", "gltf", "stl", "obj"] },
+        "sourceUnit": { "type": "string", "enum": ["auto", "mm", "cm", "m", "in", "ft"] },
+        "scaleFactor": { "type": "number" },
+        "orientationProfile": { "type": "string", "enum": ["blender_z_up", "threejs_y_up", "original", "custom"] },
+        "rotationX": { "type": "number" },
+        "rotationY": { "type": "number" },
+        "rotationZ": { "type": "number" },
+        "centerModel": { "type": "boolean" },
+        "alignToBase": { "type": "boolean" },
+        "stlColor": { "type": "string", "maxLength": 16, "pattern": "^$|^#[0-9a-fA-F]{6}$" },
+        "primaryFileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "primaryFilePath": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "primaryStoragePath": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "primaryDownloadUrl": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "primarySizeBytes": { "type": "number" },
+        "hasMtl": { "type": "boolean" },
+        "companionCount": { "type": "number" },
+        "meshCount": { "type": "number" },
+        "vertexCount": { "type": "number" },
+        "triangleCount": { "type": "number" },
+        "boundsWidth": { "type": "number" },
+        "boundsHeight": { "type": "number" },
+        "boundsDepth": { "type": "number" },
+        "viewerSettings": { "$ref": "#/entities/ViewerSettings" },
+        "cameraSettings": { "$ref": "#/entities/CameraSettings" },
+        "lightingSettings": { "$ref": "#/entities/LightingSettings" },
+        "environmentSettings": { "$ref": "#/entities/EnvironmentSettings" },
+        "publishedVersion": { "type": "number" },
+        "publishedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "shareId", "projectId", "ownerId", "shareUsername", "isPublished", "title", "category",
+        "authorName", "description", "documentation", "format", "sourceUnit", "scaleFactor",
+        "orientationProfile", "rotationX", "rotationY", "rotationZ", "centerModel", "alignToBase",
+        "stlColor", "primaryFileName", "primaryFilePath", "primaryStoragePath",
+        "primaryDownloadUrl", "primarySizeBytes", "hasMtl", "companionCount", "meshCount",
+        "vertexCount", "triangleCount", "boundsWidth", "boundsHeight", "boundsDepth",
+        "viewerSettings", "cameraSettings", "lightingSettings", "environmentSettings",
+        "publishedVersion", "publishedAt", "updatedAt"
+      ]
+    },
+    "PublishedProjectAsset": {
+      "title": "PublishedProjectAsset",
+      "description": "Published 3D asset reference inside a published snapshot.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shareId": { "type": "string", "minLength": 8, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isPublished": { "type": "boolean" },
+        "role": { "type": "string", "enum": ["model", "material", "texture", "buffer"] },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "relativePath": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "storagePath": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "downloadUrl": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "sizeBytes": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "shareId", "projectId", "ownerId", "isPublished", "role", "fileName",
+        "relativePath", "storagePath", "downloadUrl", "mimeType", "sizeBytes", "createdAt"
+      ]
+    },
+    "PublishedFolder": {
+      "title": "PublishedFolder",
+      "description": "Published non-empty folder visible in visitor mode.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shareId": { "type": "string", "minLength": 8, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isPublished": { "type": "boolean" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "icon": {
+          "type": "string",
+          "enum": ["folder", "layers", "file-text", "image", "compass", "book", "sparkles"]
+        },
+        "order": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "shareId", "projectId", "ownerId", "isPublished", "name", "icon", "order", "updatedAt"]
+    },
+    "PublishedFolderItem": {
+      "title": "PublishedFolderItem",
+      "description": "Published documentation item visible in visitor mode.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shareId": { "type": "string", "minLength": 8, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "folderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isPublished": { "type": "boolean" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "type": { "type": "string", "enum": ["pdf", "image", "render", "photo", "text"] },
+        "storagePath": { "type": "string", "maxLength": 400 },
+        "downloadUrl": { "type": "string", "maxLength": 2048 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "sizeBytes": { "type": "number" },
+        "title": { "type": "string", "maxLength": 160 },
+        "content": { "type": "string", "maxLength": 20000 },
+        "allowDownload": { "type": "boolean" },
+        "order": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "shareId", "projectId", "folderId", "ownerId", "isPublished", "name", "type",
+        "storagePath", "downloadUrl", "mimeType", "sizeBytes", "title", "content",
+        "allowDownload", "order", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/ModelProject" },
+      "description": "Private editor workspace and draft state owned by authenticated creator (legacy pre-v2 public projects remain readable if no shareId exists)."
+    },
+    "/projects/{projectId}/assets/{assetId}": {
+      "schema": { "$ref": "#/entities/ModelProjectAsset" },
+      "description": "Draft 3D asset manifest for the editor workspace."
+    },
+    "/projects/{projectId}/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/ProjectFolder" },
+      "description": "Private draft documentation folders managed inside the Editor."
+    },
+    "/projects/{projectId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/FolderItem" },
+      "description": "Private draft documentation items (PDF, images, renders, photos, text) managed inside the Editor."
+    },
+    "/publishedProjects/{shareId}": {
+      "schema": { "$ref": "#/entities/PublishedProject" },
+      "description": "Public immutable-link presentation snapshot written on explicit Publish. Readable by exact shareId without authentication."
+    },
+    "/publishedProjects/{shareId}/assets/{assetId}": {
+      "schema": { "$ref": "#/entities/PublishedProjectAsset" },
+      "description": "Published 3D companion asset manifest for /p/:shareId."
+    },
+    "/publishedProjects/{shareId}/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/PublishedFolder" },
+      "description": "Published non-empty documentation folders visible to visitors."
+    },
+    "/publishedProjects/{shareId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/PublishedFolderItem" },
+      "description": "Published documentation items visible to visitors."
+    }
+  }
+}

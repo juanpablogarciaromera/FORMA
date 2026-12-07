@@ -1,0 +1,758 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidShareId(id) {
+      return id is string && id.size() >= 8 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsername(username) {
+      return username is string && username.size() >= 1 && username.size() <= 64 && username.matches('^[a-z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isNum(val) {
+      return val is int || val is float;
+    }
+
+    function isHexColor(val) {
+      return val is string && val.size() == 7 && val.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isValidVec3(vec) {
+      return vec is list
+        && vec.size() == 3
+        && isNum(vec[0]) && vec[0] >= -10000 && vec[0] <= 10000
+        && isNum(vec[1]) && vec[1] >= -10000 && vec[1] <= 10000
+        && isNum(vec[2]) && vec[2] >= -10000 && vec[2] <= 10000;
+    }
+
+    function isValidFormat(fmt) {
+      return fmt in ['glb', 'gltf', 'stl', 'obj'];
+    }
+
+    function isValidUnit(unit) {
+      return unit in ['auto', 'mm', 'cm', 'm', 'in', 'ft'];
+    }
+
+    function isValidOrientationProfile(profile) {
+      return profile in ['blender_z_up', 'threejs_y_up', 'original', 'custom'];
+    }
+
+    function isValidRotationDeg(deg) {
+      return isNum(deg) && deg >= -360 && deg <= 360;
+    }
+
+    function isValidStlColor(color) {
+      return color is string && color.size() <= 16 && color.matches('^$|^#[0-9a-fA-F]{6}$');
+    }
+
+    function isValidAssetRole(role) {
+      return role in ['model', 'material', 'texture', 'buffer'];
+    }
+
+    function isValidPublicationStatus(status) {
+      return status in ['draft', 'published', 'pending_changes', 'publish_error'];
+    }
+
+    function isValidFolderIcon(icon) {
+      return icon in ['folder', 'layers', 'file-text', 'image', 'compass', 'book', 'sparkles'];
+    }
+
+    function isValidFolderItemType(t) {
+      return t in ['pdf', 'image', 'render', 'photo', 'text'];
+    }
+
+    function isValidViewerSettings(v) {
+      return v is map
+        && v.keys().hasAll([
+          'backgroundPreset', 'backgroundColor', 'showGrid', 'shadowsEnabled',
+          'shadowIntensity', 'shadowSoftness', 'exposure', 'sourceUnit', 'scaleFactor'
+        ])
+        && v.keys().hasOnly([
+          'backgroundPreset', 'backgroundColor', 'showGrid', 'shadowsEnabled',
+          'shadowIntensity', 'shadowSoftness', 'exposure', 'sourceUnit', 'scaleFactor'
+        ])
+        && v.backgroundPreset is string
+        && v.backgroundPreset.size() <= 32
+        && v.backgroundPreset in ['white', 'light_gray', 'dark_gray', 'black', 'lavender', 'violet', 'blue', 'custom']
+        && isHexColor(v.backgroundColor)
+        && v.showGrid is bool
+        && v.shadowsEnabled is bool
+        && isNum(v.shadowIntensity) && v.shadowIntensity >= 0 && v.shadowIntensity <= 1
+        && isNum(v.shadowSoftness) && v.shadowSoftness >= 0 && v.shadowSoftness <= 16
+        && isNum(v.exposure) && v.exposure >= 0.1 && v.exposure <= 4
+        && v.sourceUnit is string && v.sourceUnit.size() <= 16 && isValidUnit(v.sourceUnit)
+        && isNum(v.scaleFactor) && v.scaleFactor > 0 && v.scaleFactor <= 1000;
+    }
+
+    function isValidCameraSettings(c) {
+      return c is map
+        && c.keys().hasAll(['position', 'target', 'distance', 'fov', 'hasCustomInitialView'])
+        && c.keys().hasOnly(['position', 'target', 'distance', 'fov', 'hasCustomInitialView'])
+        && isValidVec3(c.position)
+        && isValidVec3(c.target)
+        && isNum(c.distance) && c.distance >= 0.01 && c.distance <= 50000
+        && isNum(c.fov) && c.fov >= 15 && c.fov <= 100
+        && c.hasCustomInitialView is bool;
+    }
+
+    function isValidLightingSettings(l) {
+      return l is map
+        && l.keys().hasAll([
+          'keyEnabled', 'keyIntensity', 'keyColor', 'keyAzimuth', 'keyElevation',
+          'keyCastShadows', 'fillEnabled', 'fillIntensity', 'fillColor'
+        ])
+        && l.keys().hasOnly([
+          'keyEnabled', 'keyIntensity', 'keyColor', 'keyAzimuth', 'keyElevation',
+          'keyCastShadows', 'fillEnabled', 'fillIntensity', 'fillColor'
+        ])
+        && l.keyEnabled is bool
+        && isNum(l.keyIntensity) && l.keyIntensity >= 0 && l.keyIntensity <= 10
+        && isHexColor(l.keyColor)
+        && isNum(l.keyAzimuth) && l.keyAzimuth >= 0 && l.keyAzimuth <= 360
+        && isNum(l.keyElevation) && l.keyElevation >= 0 && l.keyElevation <= 90
+        && l.keyCastShadows is bool
+        && l.fillEnabled is bool
+        && isNum(l.fillIntensity) && l.fillIntensity >= 0 && l.fillIntensity <= 10
+        && isHexColor(l.fillColor);
+    }
+
+    function isValidEnvironmentSettings(e) {
+      return e is map
+        && e.keys().hasAll(['preset', 'intensity', 'rotationDeg'])
+        && e.keys().hasOnly(['preset', 'intensity', 'rotationDeg'])
+        && e.preset is string && e.preset.size() <= 32
+        && e.preset in ['studio_soft', 'studio_contrast', 'studio_neutral']
+        && isNum(e.intensity) && e.intensity >= 0 && e.intensity <= 5
+        && isNum(e.rotationDeg) && e.rotationDeg >= 0 && e.rotationDeg <= 360;
+    }
+
+    function isValidProject(data, projectId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'shareUsername', 'isPublic', 'name', 'description',
+        'documentation', 'format', 'sourceUnit', 'scaleFactor',
+        'orientationProfile', 'rotationX', 'rotationY', 'rotationZ',
+        'centerModel', 'alignToBase', 'stlColor',
+        'storagePrefix',
+        'primaryFileName', 'primaryFilePath', 'primaryStoragePath', 'primaryDownloadUrl',
+        'primarySizeBytes', 'hasMtl', 'companionCount', 'meshCount', 'vertexCount',
+        'triangleCount', 'boundsWidth', 'boundsHeight', 'boundsDepth', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'shareUsername', 'isPublic', 'name', 'description',
+        'documentation', 'format', 'sourceUnit', 'scaleFactor',
+        'orientationProfile', 'rotationX', 'rotationY', 'rotationZ',
+        'centerModel', 'alignToBase', 'stlColor',
+        'storagePrefix',
+        'primaryFileName', 'primaryFilePath', 'primaryStoragePath', 'primaryDownloadUrl',
+        'primarySizeBytes', 'hasMtl', 'companionCount', 'meshCount', 'vertexCount',
+        'triangleCount', 'boundsWidth', 'boundsHeight', 'boundsDepth', 'createdAt', 'updatedAt',
+        'studioVersion', 'shareId', 'category', 'authorName', 'publicationStatus',
+        'draftVersion', 'publishedVersion', 'publishedAt',
+        'viewerSettings', 'cameraSettings', 'lightingSettings', 'environmentSettings'
+      ])
+      && isValidId(data.id)
+      && data.id == projectId
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && isValidUsername(data.shareUsername)
+      && data.isPublic is bool
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.description is string && data.description.size() <= 500
+      && data.documentation is string && data.documentation.size() <= 4000
+      && data.format is string && data.format.size() <= 16 && isValidFormat(data.format)
+      && data.sourceUnit is string && data.sourceUnit.size() <= 16 && isValidUnit(data.sourceUnit)
+      && isNum(data.scaleFactor) && data.scaleFactor > 0 && data.scaleFactor <= 1000
+      && data.orientationProfile is string && data.orientationProfile.size() <= 32 && isValidOrientationProfile(data.orientationProfile)
+      && isValidRotationDeg(data.rotationX)
+      && isValidRotationDeg(data.rotationY)
+      && isValidRotationDeg(data.rotationZ)
+      && data.centerModel is bool
+      && data.alignToBase is bool
+      && isValidStlColor(data.stlColor)
+      && data.storagePrefix is string && data.storagePrefix.size() >= 1 && data.storagePrefix.size() <= 256
+      && data.primaryFileName is string && data.primaryFileName.size() >= 1 && data.primaryFileName.size() <= 200
+      && data.primaryFilePath is string && data.primaryFilePath.size() >= 1 && data.primaryFilePath.size() <= 300
+      && data.primaryStoragePath is string && data.primaryStoragePath.size() >= 1 && data.primaryStoragePath.size() <= 400
+      && data.primaryDownloadUrl is string && data.primaryDownloadUrl.size() >= 1 && data.primaryDownloadUrl.size() <= 2048
+      && isNum(data.primarySizeBytes) && data.primarySizeBytes >= 0 && data.primarySizeBytes <= 2147483648
+      && data.hasMtl is bool
+      && data.companionCount is int && data.companionCount >= 0 && data.companionCount <= 500
+      && data.meshCount is int && data.meshCount >= 0 && data.meshCount <= 100000
+      && data.vertexCount is int && data.vertexCount >= 0 && data.vertexCount <= 100000000
+      && data.triangleCount is int && data.triangleCount >= 0 && data.triangleCount <= 100000000
+      && isNum(data.boundsWidth) && data.boundsWidth >= 0
+      && isNum(data.boundsHeight) && data.boundsHeight >= 0
+      && isNum(data.boundsDepth) && data.boundsDepth >= 0
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp
+      && (!('studioVersion' in data) || (data.studioVersion is int && data.studioVersion >= 1 && data.studioVersion <= 10))
+      && (!('shareId' in data) || isValidShareId(data.shareId))
+      && (!('category' in data) || (data.category is string && data.category.size() <= 64))
+      && (!('authorName' in data) || (data.authorName is string && data.authorName.size() <= 120))
+      && (!('publicationStatus' in data) || (data.publicationStatus is string && data.publicationStatus.size() <= 32 && isValidPublicationStatus(data.publicationStatus)))
+      && (!('draftVersion' in data) || (data.draftVersion is int && data.draftVersion >= 0 && data.draftVersion <= 1000000))
+      && (!('publishedVersion' in data) || (data.publishedVersion is int && data.publishedVersion >= 0 && data.publishedVersion <= 1000000))
+      && (!('publishedAt' in data) || data.publishedAt == null || data.publishedAt is timestamp)
+      && (!('viewerSettings' in data) || isValidViewerSettings(data.viewerSettings))
+      && (!('cameraSettings' in data) || isValidCameraSettings(data.cameraSettings))
+      && (!('lightingSettings' in data) || isValidLightingSettings(data.lightingSettings))
+      && (!('environmentSettings' in data) || isValidEnvironmentSettings(data.environmentSettings));
+    }
+
+    function isValidProjectAsset(data, projectId, assetId) {
+      return data.keys().hasAll([
+        'id', 'projectId', 'ownerId', 'isPublic', 'role', 'fileName', 'relativePath',
+        'storagePath', 'downloadUrl', 'mimeType', 'sizeBytes', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'projectId', 'ownerId', 'isPublic', 'role', 'fileName', 'relativePath',
+        'storagePath', 'downloadUrl', 'mimeType', 'sizeBytes', 'createdAt'
+      ])
+      && isValidId(data.id)
+      && data.id == assetId
+      && isValidId(data.projectId)
+      && data.projectId == projectId
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.isPublic is bool
+      && data.role is string && data.role.size() <= 32 && isValidAssetRole(data.role)
+      && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
+      && data.relativePath is string && data.relativePath.size() >= 1 && data.relativePath.size() <= 300
+      && data.storagePath is string && data.storagePath.size() >= 1 && data.storagePath.size() <= 400
+      && data.downloadUrl is string && data.downloadUrl.size() >= 1 && data.downloadUrl.size() <= 2048
+      && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120
+      && isNum(data.sizeBytes) && data.sizeBytes >= 0 && data.sizeBytes <= 2147483648
+      && data.createdAt is timestamp;
+    }
+
+    function isValidFolder(data, projectId, folderId) {
+      return data.keys().hasAll([
+        'id', 'projectId', 'ownerId', 'name', 'icon', 'order', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'projectId', 'ownerId', 'name', 'icon', 'order', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.id == folderId
+      && isValidId(data.projectId)
+      && data.projectId == projectId
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+      && data.icon is string && data.icon.size() <= 32 && isValidFolderIcon(data.icon)
+      && data.order is int && data.order >= 0 && data.order <= 10000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidFolderItem(data, projectId, itemId) {
+      return data.keys().hasAll([
+        'id', 'projectId', 'folderId', 'ownerId', 'name', 'type',
+        'storagePath', 'downloadUrl', 'mimeType', 'sizeBytes',
+        'title', 'content', 'allowDownload', 'order', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'projectId', 'folderId', 'ownerId', 'name', 'type',
+        'storagePath', 'downloadUrl', 'mimeType', 'sizeBytes',
+        'title', 'content', 'allowDownload', 'order', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.id == itemId
+      && isValidId(data.projectId)
+      && data.projectId == projectId
+      && isValidId(data.folderId)
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+      && data.type is string && data.type.size() <= 16 && isValidFolderItemType(data.type)
+      && data.storagePath is string && data.storagePath.size() <= 400
+      && data.downloadUrl is string && data.downloadUrl.size() <= 2048
+      && data.mimeType is string && data.mimeType.size() <= 120
+      && isNum(data.sizeBytes) && data.sizeBytes >= 0 && data.sizeBytes <= 2147483648
+      && data.title is string && data.title.size() <= 160
+      && data.content is string && data.content.size() <= 20000
+      && data.allowDownload is bool
+      && data.order is int && data.order >= 0 && data.order <= 10000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPublishedProject(data, shareId) {
+      return data.keys().hasAll([
+        'shareId', 'projectId', 'ownerId', 'shareUsername', 'isPublished',
+        'title', 'category', 'authorName', 'description', 'documentation',
+        'format', 'sourceUnit', 'scaleFactor', 'orientationProfile',
+        'rotationX', 'rotationY', 'rotationZ', 'centerModel', 'alignToBase', 'stlColor',
+        'primaryFileName', 'primaryFilePath', 'primaryStoragePath', 'primaryDownloadUrl',
+        'primarySizeBytes', 'hasMtl', 'companionCount', 'meshCount', 'vertexCount',
+        'triangleCount', 'boundsWidth', 'boundsHeight', 'boundsDepth',
+        'viewerSettings', 'cameraSettings', 'lightingSettings', 'environmentSettings',
+        'publishedVersion', 'publishedAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'shareId', 'projectId', 'ownerId', 'shareUsername', 'isPublished',
+        'title', 'category', 'authorName', 'description', 'documentation',
+        'format', 'sourceUnit', 'scaleFactor', 'orientationProfile',
+        'rotationX', 'rotationY', 'rotationZ', 'centerModel', 'alignToBase', 'stlColor',
+        'primaryFileName', 'primaryFilePath', 'primaryStoragePath', 'primaryDownloadUrl',
+        'primarySizeBytes', 'hasMtl', 'companionCount', 'meshCount', 'vertexCount',
+        'triangleCount', 'boundsWidth', 'boundsHeight', 'boundsDepth',
+        'viewerSettings', 'cameraSettings', 'lightingSettings', 'environmentSettings',
+        'publishedVersion', 'publishedAt', 'updatedAt'
+      ])
+      && isValidShareId(data.shareId)
+      && data.shareId == shareId
+      && isValidId(data.projectId)
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && isValidUsername(data.shareUsername)
+      && data.isPublished is bool
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+      && data.category is string && data.category.size() <= 64
+      && data.authorName is string && data.authorName.size() <= 120
+      && data.description is string && data.description.size() <= 500
+      && data.documentation is string && data.documentation.size() <= 4000
+      && data.format is string && data.format.size() <= 16 && isValidFormat(data.format)
+      && data.sourceUnit is string && data.sourceUnit.size() <= 16 && isValidUnit(data.sourceUnit)
+      && isNum(data.scaleFactor) && data.scaleFactor > 0 && data.scaleFactor <= 1000
+      && data.orientationProfile is string && data.orientationProfile.size() <= 32 && isValidOrientationProfile(data.orientationProfile)
+      && isValidRotationDeg(data.rotationX)
+      && isValidRotationDeg(data.rotationY)
+      && isValidRotationDeg(data.rotationZ)
+      && data.centerModel is bool
+      && data.alignToBase is bool
+      && isValidStlColor(data.stlColor)
+      && data.primaryFileName is string && data.primaryFileName.size() >= 1 && data.primaryFileName.size() <= 200
+      && data.primaryFilePath is string && data.primaryFilePath.size() >= 1 && data.primaryFilePath.size() <= 300
+      && data.primaryStoragePath is string && data.primaryStoragePath.size() >= 1 && data.primaryStoragePath.size() <= 400
+      && data.primaryDownloadUrl is string && data.primaryDownloadUrl.size() >= 1 && data.primaryDownloadUrl.size() <= 2048
+      && isNum(data.primarySizeBytes) && data.primarySizeBytes >= 0 && data.primarySizeBytes <= 2147483648
+      && data.hasMtl is bool
+      && data.companionCount is int && data.companionCount >= 0 && data.companionCount <= 500
+      && data.meshCount is int && data.meshCount >= 0 && data.meshCount <= 100000
+      && data.vertexCount is int && data.vertexCount >= 0 && data.vertexCount <= 100000000
+      && data.triangleCount is int && data.triangleCount >= 0 && data.triangleCount <= 100000000
+      && isNum(data.boundsWidth) && data.boundsWidth >= 0
+      && isNum(data.boundsHeight) && data.boundsHeight >= 0
+      && isNum(data.boundsDepth) && data.boundsDepth >= 0
+      && isValidViewerSettings(data.viewerSettings)
+      && isValidCameraSettings(data.cameraSettings)
+      && isValidLightingSettings(data.lightingSettings)
+      && isValidEnvironmentSettings(data.environmentSettings)
+      && data.publishedVersion is int && data.publishedVersion >= 1 && data.publishedVersion <= 1000000
+      && data.publishedAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPublishedAsset(data, shareId, assetId) {
+      return data.keys().hasAll([
+        'id', 'shareId', 'projectId', 'ownerId', 'isPublished', 'role', 'fileName',
+        'relativePath', 'storagePath', 'downloadUrl', 'mimeType', 'sizeBytes', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'shareId', 'projectId', 'ownerId', 'isPublished', 'role', 'fileName',
+        'relativePath', 'storagePath', 'downloadUrl', 'mimeType', 'sizeBytes', 'createdAt'
+      ])
+      && isValidId(data.id)
+      && data.id == assetId
+      && isValidShareId(data.shareId)
+      && data.shareId == shareId
+      && isValidId(data.projectId)
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.isPublished is bool
+      && data.role is string && data.role.size() <= 32 && isValidAssetRole(data.role)
+      && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
+      && data.relativePath is string && data.relativePath.size() >= 1 && data.relativePath.size() <= 300
+      && data.storagePath is string && data.storagePath.size() >= 1 && data.storagePath.size() <= 400
+      && data.downloadUrl is string && data.downloadUrl.size() >= 1 && data.downloadUrl.size() <= 2048
+      && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120
+      && isNum(data.sizeBytes) && data.sizeBytes >= 0 && data.sizeBytes <= 2147483648
+      && data.createdAt is timestamp;
+    }
+
+    function isValidPublishedFolder(data, shareId, folderId) {
+      return data.keys().hasAll([
+        'id', 'shareId', 'projectId', 'ownerId', 'isPublished', 'name', 'icon', 'order', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'shareId', 'projectId', 'ownerId', 'isPublished', 'name', 'icon', 'order', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.id == folderId
+      && isValidShareId(data.shareId)
+      && data.shareId == shareId
+      && isValidId(data.projectId)
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.isPublished is bool
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+      && data.icon is string && data.icon.size() <= 32 && isValidFolderIcon(data.icon)
+      && data.order is int && data.order >= 0 && data.order <= 10000
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPublishedFolderItem(data, shareId, itemId) {
+      return data.keys().hasAll([
+        'id', 'shareId', 'projectId', 'folderId', 'ownerId', 'isPublished', 'name', 'type',
+        'storagePath', 'downloadUrl', 'mimeType', 'sizeBytes',
+        'title', 'content', 'allowDownload', 'order', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'shareId', 'projectId', 'folderId', 'ownerId', 'isPublished', 'name', 'type',
+        'storagePath', 'downloadUrl', 'mimeType', 'sizeBytes',
+        'title', 'content', 'allowDownload', 'order', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.id == itemId
+      && isValidShareId(data.shareId)
+      && data.shareId == shareId
+      && isValidId(data.projectId)
+      && isValidId(data.folderId)
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.isPublished is bool
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+      && data.type is string && data.type.size() <= 16 && isValidFolderItemType(data.type)
+      && data.storagePath is string && data.storagePath.size() <= 400
+      && data.downloadUrl is string && data.downloadUrl.size() <= 2048
+      && data.mimeType is string && data.mimeType.size() <= 120
+      && isNum(data.sizeBytes) && data.sizeBytes >= 0 && data.sizeBytes <= 2147483648
+      && data.title is string && data.title.size() <= 160
+      && data.content is string && data.content.size() <= 20000
+      && data.allowDownload is bool
+      && data.order is int && data.order >= 0 && data.order <= 10000
+      && data.updatedAt is timestamp;
+    }
+
+    match /projects/{projectId} {
+      // FORMA 2.0 projects (with shareId) are strictly owner-only drafts.
+      // Legacy pre-v2 projects (no shareId) remain readable when isPublic == true.
+      allow get: if isValidId(projectId) && (
+        (isSignedIn() && existing().ownerId == request.auth.uid) ||
+        (!('shareId' in existing()) && existing().isPublic == true)
+      );
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn()
+        && isValidId(projectId)
+        && isValidProject(incoming(), projectId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(projectId)
+        && existing().ownerId == request.auth.uid
+        && isValidProject(incoming(), projectId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().shareUsername == existing().shareUsername
+        && (!('shareId' in existing()) || incoming().shareId == existing().shareId)
+        && incoming().storagePrefix == existing().storagePrefix
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Update draft metadata, viewer, camera, orientation, lighting, environment, or publication state
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'category', 'authorName', 'description', 'documentation', 'isPublic',
+            'sourceUnit', 'scaleFactor', 'orientationProfile', 'rotationX', 'rotationY', 'rotationZ',
+            'centerModel', 'alignToBase', 'stlColor',
+            'boundsWidth', 'boundsHeight', 'boundsDepth',
+            'studioVersion', 'shareId', 'publicationStatus', 'draftVersion', 'publishedVersion', 'publishedAt',
+            'viewerSettings', 'cameraSettings', 'lightingSettings', 'environmentSettings', 'updatedAt'
+          ]) ||
+          // Action 2: Replace primary 3D model bundle inside the editor
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'format', 'primaryFileName', 'primaryFilePath', 'primaryStoragePath', 'primaryDownloadUrl',
+            'primarySizeBytes', 'hasMtl', 'companionCount', 'meshCount', 'vertexCount', 'triangleCount',
+            'boundsWidth', 'boundsHeight', 'boundsDepth', 'publicationStatus', 'draftVersion', 'updatedAt'
+          ])
+        );
+      allow delete: if isSignedIn() && isValidId(projectId) && existing().ownerId == request.auth.uid;
+
+      match /assets/{assetId} {
+        allow get: if isValidId(projectId)
+          && isValidId(assetId)
+          && (
+            (isSignedIn() && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid) ||
+            (existing().isPublic == true && !('shareId' in get(/databases/$(database)/documents/projects/$(projectId)).data) && get(/databases/$(database)/documents/projects/$(projectId)).data.isPublic == true)
+          );
+        allow list: if isValidId(projectId)
+          && (
+            (isSignedIn() && existing().ownerId == request.auth.uid && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid) ||
+            (existing().isPublic == true && !('shareId' in get(/databases/$(database)/documents/projects/$(projectId)).data) && get(/databases/$(database)/documents/projects/$(projectId)).data.isPublic == true)
+          );
+        allow create: if isSignedIn()
+          && isValidId(projectId)
+          && isValidId(assetId)
+          && isValidProjectAsset(incoming(), projectId, assetId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+        allow update: if isSignedIn()
+          && isValidId(projectId)
+          && isValidId(assetId)
+          && existing().ownerId == request.auth.uid
+          && isValidProjectAsset(incoming(), projectId, assetId)
+          && incoming().id == existing().id
+          && incoming().projectId == existing().projectId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['isPublic'])
+          && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+        allow delete: if isSignedIn()
+          && isValidId(projectId)
+          && isValidId(assetId)
+          && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+      }
+
+      match /folders/{folderId} {
+        allow get: if isSignedIn()
+          && isValidId(projectId)
+          && isValidId(folderId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+        allow list: if isSignedIn()
+          && isValidId(projectId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+        allow create: if isSignedIn()
+          && isValidId(projectId)
+          && isValidId(folderId)
+          && isValidFolder(incoming(), projectId, folderId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+        allow update: if isSignedIn()
+          && isValidId(projectId)
+          && isValidId(folderId)
+          && existing().ownerId == request.auth.uid
+          && isValidFolder(incoming(), projectId, folderId)
+          && incoming().id == existing().id
+          && incoming().projectId == existing().projectId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'icon', 'order', 'updatedAt'])
+          && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+        allow delete: if isSignedIn()
+          && isValidId(projectId)
+          && isValidId(folderId)
+          && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+      }
+
+      match /items/{itemId} {
+        allow get: if isSignedIn()
+          && isValidId(projectId)
+          && isValidId(itemId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+        allow list: if isSignedIn()
+          && isValidId(projectId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+        allow create: if isSignedIn()
+          && isValidId(projectId)
+          && isValidId(itemId)
+          && isValidFolderItem(incoming(), projectId, itemId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid
+          && exists(/databases/$(database)/documents/projects/$(projectId)/folders/$(incoming().folderId));
+        allow update: if isSignedIn()
+          && isValidId(projectId)
+          && isValidId(itemId)
+          && existing().ownerId == request.auth.uid
+          && isValidFolderItem(incoming(), projectId, itemId)
+          && incoming().id == existing().id
+          && incoming().projectId == existing().projectId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'folderId', 'name', 'type', 'storagePath', 'downloadUrl', 'mimeType',
+            'sizeBytes', 'title', 'content', 'allowDownload', 'order', 'updatedAt'
+          ])
+          && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+        allow delete: if isSignedIn()
+          && isValidId(projectId)
+          && isValidId(itemId)
+          && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+      }
+    }
+
+    match /publishedProjects/{shareId} {
+      // Visitors can read a single published snapshot ONLY by exact shareId.
+      allow get: if isValidShareId(shareId) && (
+        existing().isPublished == true ||
+        (isSignedIn() && existing().ownerId == request.auth.uid)
+      );
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn()
+        && isValidShareId(shareId)
+        && isValidPublishedProject(incoming(), shareId)
+        && incoming().publishedAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/projects/$(incoming().projectId))
+        && get(/databases/$(database)/documents/projects/$(incoming().projectId)).data.ownerId == request.auth.uid;
+      allow update: if isSignedIn()
+        && isValidShareId(shareId)
+        && existing().ownerId == request.auth.uid
+        && isValidPublishedProject(incoming(), shareId)
+        && incoming().shareId == existing().shareId
+        && incoming().projectId == existing().projectId
+        && incoming().ownerId == existing().ownerId
+        && incoming().shareUsername == existing().shareUsername
+        && incoming().publishedAt == existing().publishedAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'isPublished', 'title', 'category', 'authorName', 'description', 'documentation',
+          'format', 'sourceUnit', 'scaleFactor', 'orientationProfile',
+          'rotationX', 'rotationY', 'rotationZ', 'centerModel', 'alignToBase', 'stlColor',
+          'primaryFileName', 'primaryFilePath', 'primaryStoragePath', 'primaryDownloadUrl',
+          'primarySizeBytes', 'hasMtl', 'companionCount', 'meshCount', 'vertexCount',
+          'triangleCount', 'boundsWidth', 'boundsHeight', 'boundsDepth',
+          'viewerSettings', 'cameraSettings', 'lightingSettings', 'environmentSettings',
+          'publishedVersion', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn()
+        && isValidShareId(shareId)
+        && existing().ownerId == request.auth.uid;
+
+      match /assets/{assetId} {
+        allow get: if isValidShareId(shareId)
+          && isValidId(assetId)
+          && (
+            (existing().isPublished == true && get(/databases/$(database)/documents/publishedProjects/$(shareId)).data.isPublished == true) ||
+            (isSignedIn() && get(/databases/$(database)/documents/publishedProjects/$(shareId)).data.ownerId == request.auth.uid)
+          );
+        allow list: if isValidShareId(shareId)
+          && (
+            (existing().isPublished == true && get(/databases/$(database)/documents/publishedProjects/$(shareId)).data.isPublished == true) ||
+            (isSignedIn() && existing().ownerId == request.auth.uid && get(/databases/$(database)/documents/publishedProjects/$(shareId)).data.ownerId == request.auth.uid)
+          );
+        allow create: if isSignedIn()
+          && isValidShareId(shareId)
+          && isValidId(assetId)
+          && isValidPublishedAsset(incoming(), shareId, assetId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/publishedProjects/$(shareId))
+          && get(/databases/$(database)/documents/publishedProjects/$(shareId)).data.ownerId == request.auth.uid;
+        allow update: if isSignedIn()
+          && isValidShareId(shareId)
+          && isValidId(assetId)
+          && existing().ownerId == request.auth.uid
+          && isValidPublishedAsset(incoming(), shareId, assetId)
+          && incoming().id == existing().id
+          && incoming().shareId == existing().shareId
+          && incoming().projectId == existing().projectId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['isPublished', 'downloadUrl', 'storagePath', 'sizeBytes', 'fileName', 'relativePath', 'role', 'mimeType'])
+          && get(/databases/$(database)/documents/publishedProjects/$(shareId)).data.ownerId == request.auth.uid;
+        allow delete: if isSignedIn()
+          && isValidShareId(shareId)
+          && isValidId(assetId)
+          && get(/databases/$(database)/documents/publishedProjects/$(shareId)).data.ownerId == request.auth.uid;
+      }
+
+      match /folders/{folderId} {
+        allow get: if isValidShareId(shareId)
+          && isValidId(folderId)
+          && (
+            (existing().isPublished == true && get(/databases/$(database)/documents/publishedProjects/$(shareId)).data.isPublished == true) ||
+            (isSignedIn() && get(/databases/$(database)/documents/publishedProjects/$(shareId)).data.ownerId == request.auth.uid)
+          );
+        allow list: if isValidShareId(shareId)
+          && (
+            (existing().isPublished == true && get(/databases/$(database)/documents/publishedProjects/$(shareId)).data.isPublished == true) ||
+            (isSignedIn() && existing().ownerId == request.auth.uid && get(/databases/$(database)/documents/publishedProjects/$(shareId)).data.ownerId == request.auth.uid)
+          );
+        allow create: if isSignedIn()
+          && isValidShareId(shareId)
+          && isValidId(folderId)
+          && isValidPublishedFolder(incoming(), shareId, folderId)
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/publishedProjects/$(shareId))
+          && get(/databases/$(database)/documents/publishedProjects/$(shareId)).data.ownerId == request.auth.uid;
+        allow update: if isSignedIn()
+          && isValidShareId(shareId)
+          && isValidId(folderId)
+          && existing().ownerId == request.auth.uid
+          && isValidPublishedFolder(incoming(), shareId, folderId)
+          && incoming().id == existing().id
+          && incoming().shareId == existing().shareId
+          && incoming().projectId == existing().projectId
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['isPublished', 'name', 'icon', 'order', 'updatedAt'])
+          && get(/databases/$(database)/documents/publishedProjects/$(shareId)).data.ownerId == request.auth.uid;
+        allow delete: if isSignedIn()
+          && isValidShareId(shareId)
+          && isValidId(folderId)
+          && get(/databases/$(database)/documents/publishedProjects/$(shareId)).data.ownerId == request.auth.uid;
+      }
+
+      match /items/{itemId} {
+        allow get: if isValidShareId(shareId)
+          && isValidId(itemId)
+          && (
+            (existing().isPublished == true && get(/databases/$(database)/documents/publishedProjects/$(shareId)).data.isPublished == true) ||
+            (isSignedIn() && get(/databases/$(database)/documents/publishedProjects/$(shareId)).data.ownerId == request.auth.uid)
+          );
+        allow list: if isValidShareId(shareId)
+          && (
+            (existing().isPublished == true && get(/databases/$(database)/documents/publishedProjects/$(shareId)).data.isPublished == true) ||
+            (isSignedIn() && existing().ownerId == request.auth.uid && get(/databases/$(database)/documents/publishedProjects/$(shareId)).data.ownerId == request.auth.uid)
+          );
+        allow create: if isSignedIn()
+          && isValidShareId(shareId)
+          && isValidId(itemId)
+          && isValidPublishedFolderItem(incoming(), shareId, itemId)
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/publishedProjects/$(shareId))
+          && get(/databases/$(database)/documents/publishedProjects/$(shareId)).data.ownerId == request.auth.uid;
+        allow update: if isSignedIn()
+          && isValidShareId(shareId)
+          && isValidId(itemId)
+          && existing().ownerId == request.auth.uid
+          && isValidPublishedFolderItem(incoming(), shareId, itemId)
+          && incoming().id == existing().id
+          && incoming().shareId == existing().shareId
+          && incoming().projectId == existing().projectId
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'isPublished', 'folderId', 'name', 'type', 'storagePath', 'downloadUrl',
+            'mimeType', 'sizeBytes', 'title', 'content', 'allowDownload', 'order', 'updatedAt'
+          ])
+          && get(/databases/$(database)/documents/publishedProjects/$(shareId)).data.ownerId == request.auth.uid;
+        allow delete: if isSignedIn()
+          && isValidShareId(shareId)
+          && isValidId(itemId)
+          && get(/databases/$(database)/documents/publishedProjects/$(shareId)).data.ownerId == request.auth.uid;
+      }
+    }
+  }
+}

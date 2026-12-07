@@ -1,0 +1,1573 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  deleteObject,
+  getDownloadURL,
+  ref,
+  uploadBytesResumable,
+} from 'firebase/storage';
+import {
+  DEFAULT_CAMERA_SETTINGS,
+  DEFAULT_ENVIRONMENT_SETTINGS,
+  DEFAULT_LIGHTING_SETTINGS,
+  DEFAULT_TRANSFORM_SETTINGS,
+  DEFAULT_VIEWER_SETTINGS,
+  type CameraSettings,
+  type EnvironmentSettings,
+  type FolderIconId,
+  type FolderItem,
+  type FolderItemType,
+  type LightingSettings,
+  type LoadedModelStats,
+  type ModelBundle,
+  type ModelTransformSettings,
+  type ProjectFolder,
+  type PublicationStatus,
+  type PublishedProject,
+  type SavedProject,
+  type SavedProjectAsset,
+  type SourceUnit,
+  type ViewerSettings,
+} from '../types/model3d';
+import { auth, db, handleFirestoreError, OperationType, storage } from './firebase';
+
+function makeSafeId(prefix: string): string {
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 14)
+      : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  return `${prefix}_${rand}`.replace(/[^a-zA-Z0-9_\-]/g, '_');
+}
+
+export function generatePermanentShareId(): string {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  let token = '';
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(14);
+    crypto.getRandomValues(bytes);
+    for (let i = 0; i < bytes.length; i++) {
+      token += alphabet[bytes[i] % alphabet.length];
+    }
+  } else {
+    token = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  }
+  return `fm_${token}`;
+}
+
+export function deriveShareUsername(
+  email?: string | null,
+  displayName?: string | null,
+  uid?: string | null,
+): string {
+  const rawBase =
+    (email && email.split('@')[0]) ||
+    displayName ||
+    (uid && uid.slice(0, 10)) ||
+    'creador';
+  const slug = rawBase
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9_\-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return slug || 'creador';
+}
+
+export function buildPublicProjectPath(
+  project: Pick<SavedProject, 'shareUsername' | 'id' | 'shareId'>,
+): string {
+  if (project.shareId) {
+    return `/p/${project.shareId}`;
+  }
+  const username = project.shareUsername || 'creador';
+  return `/p/${username}/${project.id}`;
+}
+
+export function sanitizeViewerSettings(input?: Partial<ViewerSettings>): ViewerSettings {
+  const base = { ...DEFAULT_VIEWER_SETTINGS, ...input };
+  const bg = /^#[0-9a-fA-F]{6}$/.test(base.backgroundColor) ? base.backgroundColor : '#f1f3f6';
+  return {
+    backgroundPreset: base.backgroundPreset,
+    backgroundColor: bg,
+    showGrid: Boolean(base.showGrid),
+    shadowsEnabled: Boolean(base.shadowsEnabled),
+    shadowIntensity: Math.max(0, Math.min(1, Number(base.shadowIntensity) || 0)),
+    shadowSoftness: Math.max(0, Math.min(16, Number(base.shadowSoftness) || 0)),
+    exposure: Math.max(0.1, Math.min(4, Number(base.exposure) || 1)),
+    sourceUnit: base.sourceUnit,
+    scaleFactor: Math.max(0.05, Math.min(1000, Number(base.scaleFactor) || 1)),
+  };
+}
+
+export function sanitizeCameraSettings(input?: Partial<CameraSettings>): CameraSettings {
+  const base = { ...DEFAULT_CAMERA_SETTINGS, ...input };
+  const clampCoord = (v: number) => Math.max(-10000, Math.min(10000, Number(v) || 0));
+  return {
+    position: [
+      clampCoord(base.position[0]),
+      clampCoord(base.position[1]),
+      clampCoord(base.position[2]),
+    ],
+    target: [clampCoord(base.target[0]), clampCoord(base.target[1]), clampCoord(base.target[2])],
+    distance: Math.max(0.01, Math.min(50000, Number(base.distance) || 5)),
+    fov: Math.max(15, Math.min(100, Math.round(Number(base.fov) || 42))),
+    hasCustomInitialView: Boolean(base.hasCustomInitialView),
+  };
+}
+
+export function sanitizeLightingSettings(input?: Partial<LightingSettings>): LightingSettings {
+  const base = { ...DEFAULT_LIGHTING_SETTINGS, ...input };
+  return {
+    keyEnabled: Boolean(base.keyEnabled),
+    keyIntensity: Math.max(0, Math.min(10, Number(base.keyIntensity) || 0)),
+    keyColor: /^#[0-9a-fA-F]{6}$/.test(base.keyColor) ? base.keyColor : '#fff7ed',
+    keyAzimuth: Math.max(0, Math.min(360, Number(base.keyAzimuth) || 0)),
+    keyElevation: Math.max(0, Math.min(90, Number(base.keyElevation) || 0)),
+    keyCastShadows: Boolean(base.keyCastShadows),
+    fillEnabled: Boolean(base.fillEnabled),
+    fillIntensity: Math.max(0, Math.min(10, Number(base.fillIntensity) || 0)),
+    fillColor: /^#[0-9a-fA-F]{6}$/.test(base.fillColor) ? base.fillColor : '#e0f2fe',
+  };
+}
+
+export function sanitizeEnvironmentSettings(
+  input?: Partial<EnvironmentSettings>,
+): EnvironmentSettings {
+  const base = { ...DEFAULT_ENVIRONMENT_SETTINGS, ...input };
+  return {
+    preset: base.preset,
+    intensity: Math.max(0, Math.min(5, Number(base.intensity) || 0)),
+    rotationDeg: Math.max(0, Math.min(360, Number(base.rotationDeg) || 0)),
+  };
+}
+
+export interface SaveProjectInput {
+  name: string;
+  category?: string;
+  authorName?: string;
+  description: string;
+  documentation?: string;
+  isPublic?: boolean;
+  bundle: ModelBundle;
+  stats: LoadedModelStats;
+  sourceUnit: SourceUnit;
+  scaleFactor: number;
+  transformSettings?: ModelTransformSettings;
+  viewerSettings?: ViewerSettings;
+  cameraSettings?: CameraSettings;
+  lightingSettings?: LightingSettings;
+  environmentSettings?: EnvironmentSettings;
+  orientedBounds?: { width: number; height: number; depth: number };
+  onUploadProgress?: (percent: number, label: string) => void;
+}
+
+function uploadFileToStorage(
+  storagePath: string,
+  file: File,
+  contentType: string,
+  onProgress: (loadedBytes: number) => void,
+): Promise<string> {
+  const storageRef = ref(storage, storagePath);
+  const task = uploadBytesResumable(storageRef, file, {
+    contentType,
+    customMetadata: {
+      originalName: file.name,
+    },
+  });
+
+  return new Promise((resolve, reject) => {
+    task.on(
+      'state_changed',
+      (snapshot) => {
+        onProgress(snapshot.bytesTransferred);
+      },
+      (error) => {
+        reject(error);
+      },
+      async () => {
+        try {
+          const url = await getDownloadURL(task.snapshot.ref);
+          resolve(url);
+        } catch (err) {
+          reject(err);
+        }
+      },
+    );
+  });
+}
+
+/**
+ * Uploads all original 3D files (primary model + companion MTL/BIN/textures)
+ * to Firebase Storage preserving relative paths, then creates the private editor
+ * draft in Firestore (`projects/{projectId}`) with a permanent shareId.
+ */
+export async function saveModelProjectToFirebase(
+  input: SaveProjectInput,
+): Promise<SavedProject> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Debes iniciar sesión con Google para guardar el proyecto en Firebase.');
+  }
+
+  const projectId = makeSafeId('proj');
+  const shareId = generatePermanentShareId();
+  const shareUsername = deriveShareUsername(user.email, user.displayName, user.uid);
+  const isPublic = input.isPublic ?? false;
+  const storagePrefix = `users/${user.uid}/projects/${projectId}`;
+
+  const allLocalAssets = [input.bundle.primaryAsset, ...input.bundle.companions];
+  const totalBytes = Math.max(
+    1,
+    allLocalAssets.reduce((sum, item) => sum + item.sizeBytes, 0),
+  );
+  const loadedByIndex = new Array<number>(allLocalAssets.length).fill(0);
+
+  const reportAggregateProgress = (currentFileName: string) => {
+    const loadedSum = loadedByIndex.reduce((a, b) => a + b, 0);
+    const pct = Math.min(95, Math.round((loadedSum / totalBytes) * 90));
+    input.onUploadProgress?.(pct, `Subiendo a Storage: ${currentFileName}`);
+  };
+
+  const uploadedAssets: SavedProjectAsset[] = [];
+
+  for (let i = 0; i < allLocalAssets.length; i++) {
+    const local = allLocalAssets[i];
+    const cleanRel = local.relativePath.replace(/^\/+/, '');
+    const storagePath = `${storagePrefix}/${cleanRel}`;
+
+    let downloadUrl: string;
+    try {
+      downloadUrl = await uploadFileToStorage(
+        storagePath,
+        local.file,
+        local.mimeType,
+        (bytes) => {
+          loadedByIndex[i] = bytes;
+          reportAggregateProgress(local.fileName);
+        },
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Error al subir "${local.relativePath}" a Firebase Storage (${msg}). Verifica que Firebase Storage esté habilitado en tu proyecto.`,
+      );
+    }
+
+    uploadedAssets.push({
+      id: makeSafeId(`ast_${i}`),
+      projectId,
+      ownerId: user.uid,
+      isPublic,
+      role: local.role,
+      fileName: local.fileName,
+      relativePath: cleanRel,
+      storagePath,
+      downloadUrl,
+      mimeType: local.mimeType,
+      sizeBytes: local.sizeBytes,
+    });
+  }
+
+  const primaryUploaded = uploadedAssets[0];
+  input.onUploadProgress?.(96, 'Guardando borrador del estudio en Firestore...');
+
+  const trimmedName = input.name.trim().slice(0, 120) || input.bundle.primaryAsset.fileName;
+  const trimmedCategory = (input.category ?? '').trim().slice(0, 64);
+  const trimmedAuthor = (input.authorName ?? user.displayName ?? shareUsername)
+    .trim()
+    .slice(0, 120);
+  const trimmedDescription = input.description.trim().slice(0, 500);
+  const trimmedDocs = (input.documentation ?? '').trim().slice(0, 4000);
+
+  const transform = input.transformSettings ?? DEFAULT_TRANSFORM_SETTINGS;
+  const safeStlColor = /^#[0-9a-fA-F]{6}$/.test(transform.stlColor) ? transform.stlColor : '';
+  const bounds = input.orientedBounds ?? input.stats.rawBounds;
+
+  const viewerSettings = sanitizeViewerSettings({
+    ...input.viewerSettings,
+    sourceUnit: input.sourceUnit,
+    scaleFactor: input.scaleFactor,
+  });
+  const cameraSettings = sanitizeCameraSettings(input.cameraSettings);
+  const lightingSettings = sanitizeLightingSettings(input.lightingSettings);
+  const environmentSettings = sanitizeEnvironmentSettings(input.environmentSettings);
+
+  const projectDocData = {
+    id: projectId,
+    ownerId: user.uid,
+    shareUsername,
+    shareId,
+    studioVersion: 2,
+    isPublic,
+    publicationStatus: 'draft' as PublicationStatus,
+    draftVersion: 1,
+    publishedVersion: 0,
+    publishedAt: null,
+    name: trimmedName,
+    category: trimmedCategory,
+    authorName: trimmedAuthor,
+    description: trimmedDescription,
+    documentation: trimmedDocs,
+    format: input.bundle.format,
+    sourceUnit: input.sourceUnit,
+    scaleFactor: input.scaleFactor,
+    orientationProfile: transform.orientationProfile,
+    rotationX: Math.max(-360, Math.min(360, Math.round(transform.rotationX))),
+    rotationY: Math.max(-360, Math.min(360, Math.round(transform.rotationY))),
+    rotationZ: Math.max(-360, Math.min(360, Math.round(transform.rotationZ))),
+    centerModel: Boolean(transform.centerModel),
+    alignToBase: Boolean(transform.alignToBase),
+    stlColor: safeStlColor,
+    storagePrefix,
+    primaryFileName: primaryUploaded.fileName,
+    primaryFilePath: primaryUploaded.relativePath,
+    primaryStoragePath: primaryUploaded.storagePath,
+    primaryDownloadUrl: primaryUploaded.downloadUrl,
+    primarySizeBytes: primaryUploaded.sizeBytes,
+    hasMtl: input.bundle.hasMtl,
+    companionCount: input.bundle.companions.length,
+    meshCount: input.stats.meshCount,
+    vertexCount: input.stats.vertexCount,
+    triangleCount: input.stats.triangleCount,
+    boundsWidth: Number(bounds.width.toFixed(4)),
+    boundsHeight: Number(bounds.height.toFixed(4)),
+    boundsDepth: Number(bounds.depth.toFixed(4)),
+    viewerSettings,
+    cameraSettings,
+    lightingSettings,
+    environmentSettings,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'projects', projectId), projectDocData);
+
+    const batch = writeBatch(db);
+    for (const asset of uploadedAssets) {
+      batch.set(doc(db, 'projects', projectId, 'assets', asset.id), {
+        ...asset,
+        createdAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `projects/${projectId}`);
+  }
+
+  input.onUploadProgress?.(100, 'Borrador guardado correctamente');
+
+  return {
+    ...projectDocData,
+    assets: uploadedAssets,
+  };
+}
+
+export async function listUserProjects(): Promise<SavedProject[]> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return [];
+
+  const path = 'projects';
+  try {
+    const q = query(
+      collection(db, path),
+      where('ownerId', '==', uid),
+      orderBy('updatedAt', 'desc'),
+      limit(30),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as SavedProject);
+  } catch (err) {
+    try {
+      const qFallback = query(collection(db, path), where('ownerId', '==', uid), limit(30));
+      const snap = await getDocs(qFallback);
+      return snap.docs.map((d) => d.data() as SavedProject);
+    } catch (innerErr) {
+      handleFirestoreError(innerErr ?? err, OperationType.LIST, path);
+    }
+  }
+}
+
+export async function fetchProjectAssets(projectId: string): Promise<SavedProjectAsset[]> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return [];
+
+  const path = `projects/${projectId}/assets`;
+  try {
+    const q = query(
+      collection(db, 'projects', projectId, 'assets'),
+      where('ownerId', '==', uid),
+      limit(100),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as SavedProjectAsset);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function fetchProjectFolders(projectId: string): Promise<ProjectFolder[]> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return [];
+  const path = `projects/${projectId}/folders`;
+  try {
+    const q = query(
+      collection(db, 'projects', projectId, 'folders'),
+      where('ownerId', '==', uid),
+      limit(200),
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as ProjectFolder)
+      .sort((a, b) => a.order - b.order);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function fetchProjectFolderItems(projectId: string): Promise<FolderItem[]> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return [];
+  const path = `projects/${projectId}/items`;
+  try {
+    const q = query(
+      collection(db, 'projects', projectId, 'items'),
+      where('ownerId', '==', uid),
+      limit(500),
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as FolderItem)
+      .sort((a, b) => a.order - b.order);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function fetchEditorProjectById(projectId: string): Promise<{
+  project: SavedProject;
+  assets: SavedProjectAsset[];
+  folders: ProjectFolder[];
+  items: FolderItem[];
+}> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) {
+    throw new Error('Debes iniciar sesión para abrir el editor del proyecto.');
+  }
+
+  const path = `projects/${projectId}`;
+  let snap;
+  try {
+    snap = await getDoc(doc(db, 'projects', projectId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+
+  if (!snap.exists()) {
+    throw new Error('No se encontró el proyecto solicitado.');
+  }
+  const project = snap.data() as SavedProject;
+  if (project.ownerId !== uid) {
+    throw new Error('No tienes permisos de editor sobre este proyecto.');
+  }
+
+  const [assets, folders, items] = await Promise.all([
+    fetchProjectAssets(projectId),
+    fetchProjectFolders(projectId),
+    fetchProjectFolderItems(projectId),
+  ]);
+
+  return { project, assets, folders, items };
+}
+
+export interface SaveEditorDraftInput {
+  name: string;
+  category: string;
+  authorName: string;
+  description: string;
+  documentation: string;
+  isPublic: boolean;
+  sourceUnit: SourceUnit;
+  scaleFactor: number;
+  transformSettings: ModelTransformSettings;
+  viewerSettings: ViewerSettings;
+  cameraSettings: CameraSettings;
+  lightingSettings: LightingSettings;
+  environmentSettings: EnvironmentSettings;
+  orientedBounds?: { width: number; height: number; depth: number };
+  publicationStatus: PublicationStatus;
+  draftVersion: number;
+  shareId?: string;
+}
+
+export async function saveEditorDraftState(
+  projectId: string,
+  input: SaveEditorDraftInput,
+): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Iniciá sesión para guardar cambios del borrador.');
+  }
+
+  const safeStlColor = /^#[0-9a-fA-F]{6}$/.test(input.transformSettings.stlColor)
+    ? input.transformSettings.stlColor
+    : '';
+  const ensuredShareId = input.shareId || generatePermanentShareId();
+
+  const payload: Record<string, unknown> = {
+    studioVersion: 2,
+    shareId: ensuredShareId,
+    name: input.name.trim().slice(0, 120) || 'Proyecto 3D',
+    category: input.category.trim().slice(0, 64),
+    authorName: input.authorName.trim().slice(0, 120),
+    description: input.description.trim().slice(0, 500),
+    documentation: input.documentation.trim().slice(0, 4000),
+    isPublic: Boolean(input.isPublic),
+    sourceUnit: input.sourceUnit,
+    scaleFactor: input.scaleFactor,
+    orientationProfile: input.transformSettings.orientationProfile,
+    rotationX: Math.max(-360, Math.min(360, Math.round(input.transformSettings.rotationX))),
+    rotationY: Math.max(-360, Math.min(360, Math.round(input.transformSettings.rotationY))),
+    rotationZ: Math.max(-360, Math.min(360, Math.round(input.transformSettings.rotationZ))),
+    centerModel: Boolean(input.transformSettings.centerModel),
+    alignToBase: Boolean(input.transformSettings.alignToBase),
+    stlColor: safeStlColor,
+    viewerSettings: sanitizeViewerSettings({
+      ...input.viewerSettings,
+      sourceUnit: input.sourceUnit,
+      scaleFactor: input.scaleFactor,
+    }),
+    cameraSettings: sanitizeCameraSettings(input.cameraSettings),
+    lightingSettings: sanitizeLightingSettings(input.lightingSettings),
+    environmentSettings: sanitizeEnvironmentSettings(input.environmentSettings),
+    publicationStatus: input.publicationStatus,
+    draftVersion: Math.max(1, Math.round(input.draftVersion)),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (input.orientedBounds) {
+    payload.boundsWidth = Number(input.orientedBounds.width.toFixed(4));
+    payload.boundsHeight = Number(input.orientedBounds.height.toFixed(4));
+    payload.boundsDepth = Number(input.orientedBounds.depth.toFixed(4));
+  }
+
+  try {
+    await updateDoc(doc(db, 'projects', projectId), payload);
+    return ensuredShareId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `projects/${projectId}`);
+  }
+}
+
+export async function replaceProjectModelAssets(
+  projectId: string,
+  storagePrefix: string,
+  bundle: ModelBundle,
+  stats: LoadedModelStats,
+  orientedBounds: { width: number; height: number; depth: number },
+  draftVersion: number,
+  onUploadProgress?: (percent: number, label: string) => void,
+): Promise<{
+  primaryFileName: string;
+  primaryFilePath: string;
+  primaryStoragePath: string;
+  primaryDownloadUrl: string;
+  primarySizeBytes: number;
+  assets: SavedProjectAsset[];
+}> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sesión requerida para reemplazar el modelo.');
+
+  const oldAssets = await fetchProjectAssets(projectId);
+  const allLocalAssets = [bundle.primaryAsset, ...bundle.companions];
+  const totalBytes = Math.max(
+    1,
+    allLocalAssets.reduce((sum, item) => sum + item.sizeBytes, 0),
+  );
+  const loadedByIndex = new Array<number>(allLocalAssets.length).fill(0);
+  const versionTag = `v_${Date.now().toString(36)}`;
+
+  const uploadedAssets: SavedProjectAsset[] = [];
+  for (let i = 0; i < allLocalAssets.length; i++) {
+    const local = allLocalAssets[i];
+    const cleanRel = local.relativePath.replace(/^\/+/, '');
+    const storagePath = `${storagePrefix}/${versionTag}/${cleanRel}`;
+    const downloadUrl = await uploadFileToStorage(
+      storagePath,
+      local.file,
+      local.mimeType,
+      (bytes) => {
+        loadedByIndex[i] = bytes;
+        const sum = loadedByIndex.reduce((a, b) => a + b, 0);
+        onUploadProgress?.(
+          Math.min(90, Math.round((sum / totalBytes) * 90)),
+          `Subiendo nuevo modelo: ${local.fileName}`,
+        );
+      },
+    );
+    uploadedAssets.push({
+      id: makeSafeId(`ast_${i}`),
+      projectId,
+      ownerId: user.uid,
+      isPublic: false,
+      role: local.role,
+      fileName: local.fileName,
+      relativePath: cleanRel,
+      storagePath,
+      downloadUrl,
+      mimeType: local.mimeType,
+      sizeBytes: local.sizeBytes,
+    });
+  }
+
+  const primary = uploadedAssets[0];
+  try {
+    await updateDoc(doc(db, 'projects', projectId), {
+      format: bundle.format,
+      primaryFileName: primary.fileName,
+      primaryFilePath: primary.relativePath,
+      primaryStoragePath: primary.storagePath,
+      primaryDownloadUrl: primary.downloadUrl,
+      primarySizeBytes: primary.sizeBytes,
+      hasMtl: bundle.hasMtl,
+      companionCount: bundle.companions.length,
+      meshCount: stats.meshCount,
+      vertexCount: stats.vertexCount,
+      triangleCount: stats.triangleCount,
+      boundsWidth: Number(orientedBounds.width.toFixed(4)),
+      boundsHeight: Number(orientedBounds.height.toFixed(4)),
+      boundsDepth: Number(orientedBounds.depth.toFixed(4)),
+      publicationStatus: 'pending_changes',
+      draftVersion,
+      updatedAt: serverTimestamp(),
+    });
+
+    const batch = writeBatch(db);
+    for (const oldAsset of oldAssets) {
+      batch.delete(doc(db, 'projects', projectId, 'assets', oldAsset.id));
+    }
+    for (const asset of uploadedAssets) {
+      batch.set(doc(db, 'projects', projectId, 'assets', asset.id), {
+        ...asset,
+        createdAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `projects/${projectId}`);
+  }
+
+  onUploadProgress?.(100, 'Modelo reemplazado en el borrador');
+  return {
+    primaryFileName: primary.fileName,
+    primaryFilePath: primary.relativePath,
+    primaryStoragePath: primary.storagePath,
+    primaryDownloadUrl: primary.downloadUrl,
+    primarySizeBytes: primary.sizeBytes,
+    assets: uploadedAssets,
+  };
+}
+
+// ==========================================
+// FOLDERS & DOCUMENTATION ITEMS (CRUD)
+// ==========================================
+
+export async function createProjectFolder(
+  projectId: string,
+  input: { name: string; icon: FolderIconId; order: number },
+): Promise<ProjectFolder> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sesión requerida.');
+
+  const folderId = makeSafeId('fld');
+  const trimmedName = input.name.trim().slice(0, 80) || 'Nueva carpeta';
+  const payload = {
+    id: folderId,
+    projectId,
+    ownerId: user.uid,
+    name: trimmedName,
+    icon: input.icon,
+    order: Math.max(0, Math.round(input.order)),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'projects', projectId, 'folders', folderId), payload);
+    return payload;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `projects/${projectId}/folders/${folderId}`);
+  }
+}
+
+export async function updateProjectFolder(
+  projectId: string,
+  folderId: string,
+  updates: { name: string; icon: FolderIconId; order: number },
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'projects', projectId, 'folders', folderId), {
+      name: updates.name.trim().slice(0, 80) || 'Carpeta',
+      icon: updates.icon,
+      order: Math.max(0, Math.round(updates.order)),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `projects/${projectId}/folders/${folderId}`);
+  }
+}
+
+export async function reorderProjectFolders(
+  projectId: string,
+  orderedFolders: ProjectFolder[],
+): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    orderedFolders.forEach((folder, index) => {
+      batch.update(doc(db, 'projects', projectId, 'folders', folder.id), {
+        order: index,
+        updatedAt: serverTimestamp(),
+      });
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `projects/${projectId}/folders`);
+  }
+}
+
+export async function deleteProjectFolder(
+  projectId: string,
+  folderId: string,
+  itemsInFolder: FolderItem[],
+): Promise<void> {
+  for (const item of itemsInFolder) {
+    if (item.storagePath) {
+      try {
+        await deleteObject(ref(storage, item.storagePath));
+      } catch {
+        // Ignore missing storage object
+      }
+    }
+  }
+
+  try {
+    const batch = writeBatch(db);
+    for (const item of itemsInFolder) {
+      batch.delete(doc(db, 'projects', projectId, 'items', item.id));
+    }
+    batch.delete(doc(db, 'projects', projectId, 'folders', folderId));
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `projects/${projectId}/folders/${folderId}`);
+  }
+}
+
+export async function uploadFolderFileItem(
+  projectId: string,
+  folderId: string,
+  file: File,
+  itemType: Exclude<FolderItemType, 'text'>,
+  order: number,
+  onProgress?: (percent: number) => void,
+): Promise<FolderItem> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sesión requerida.');
+
+  const itemId = makeSafeId('itm');
+  const safeName = file.name.replace(/[^a-zA-Z0-9._\-]/g, '_').slice(0, 120);
+  const storagePath = `users/${user.uid}/projects/${projectId}/docs/${folderId}/${itemId}_${safeName}`;
+  const mimeType =
+    file.type || (itemType === 'pdf' ? 'application/pdf' : 'image/png');
+
+  const downloadUrl = await uploadFileToStorage(storagePath, file, mimeType, (loaded) => {
+    const pct = Math.min(99, Math.round((loaded / Math.max(1, file.size)) * 100));
+    onProgress?.(pct);
+  });
+
+  const payload = {
+    id: itemId,
+    projectId,
+    folderId,
+    ownerId: user.uid,
+    name: file.name.slice(0, 160),
+    type: itemType,
+    storagePath,
+    downloadUrl,
+    mimeType: mimeType.slice(0, 120),
+    sizeBytes: file.size,
+    title: file.name.replace(/\.[^/.]+$/, '').slice(0, 160),
+    content: '',
+    allowDownload: true,
+    order: Math.max(0, Math.round(order)),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'projects', projectId, 'items', itemId), payload);
+    onProgress?.(100);
+    return payload;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `projects/${projectId}/items/${itemId}`);
+  }
+}
+
+export async function createFolderTextItem(
+  projectId: string,
+  folderId: string,
+  input: { title: string; content: string; order: number },
+): Promise<FolderItem> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sesión requerida.');
+
+  const itemId = makeSafeId('itm');
+  const title = input.title.trim().slice(0, 160) || 'Nota técnica';
+  const content = input.content.trim().slice(0, 20000);
+
+  const payload = {
+    id: itemId,
+    projectId,
+    folderId,
+    ownerId: user.uid,
+    name: title,
+    type: 'text' as FolderItemType,
+    storagePath: '',
+    downloadUrl: '',
+    mimeType: 'text/plain',
+    sizeBytes: content.length,
+    title,
+    content,
+    allowDownload: false,
+    order: Math.max(0, Math.round(input.order)),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'projects', projectId, 'items', itemId), payload);
+    return payload;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `projects/${projectId}/items/${itemId}`);
+  }
+}
+
+export async function updateFolderItem(
+  projectId: string,
+  item: FolderItem,
+  updates: Partial<
+    Pick<FolderItem, 'name' | 'type' | 'title' | 'content' | 'allowDownload' | 'order' | 'folderId'>
+  >,
+): Promise<FolderItem> {
+  const merged = {
+    ...item,
+    ...updates,
+    name: (updates.name ?? item.name).trim().slice(0, 160) || 'Elemento',
+    title: (updates.title ?? item.title).trim().slice(0, 160),
+    content: (updates.content ?? item.content).slice(0, 20000),
+    allowDownload: Boolean(updates.allowDownload ?? item.allowDownload),
+    order: Math.max(0, Math.round(updates.order ?? item.order)),
+  };
+
+  try {
+    await updateDoc(doc(db, 'projects', projectId, 'items', item.id), {
+      folderId: merged.folderId,
+      name: merged.name,
+      type: merged.type,
+      storagePath: merged.storagePath,
+      downloadUrl: merged.downloadUrl,
+      mimeType: merged.mimeType,
+      sizeBytes: merged.sizeBytes,
+      title: merged.title,
+      content: merged.content,
+      allowDownload: merged.allowDownload,
+      order: merged.order,
+      updatedAt: serverTimestamp(),
+    });
+    return merged;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `projects/${projectId}/items/${item.id}`);
+  }
+}
+
+export async function replaceFolderItemFile(
+  projectId: string,
+  item: FolderItem,
+  newFile: File,
+  newType: Exclude<FolderItemType, 'text'>,
+  onProgress?: (percent: number) => void,
+): Promise<FolderItem> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sesión requerida.');
+
+  const safeName = newFile.name.replace(/[^a-zA-Z0-9._\-]/g, '_').slice(0, 120);
+  const newStoragePath = `users/${user.uid}/projects/${projectId}/docs/${item.folderId}/${item.id}_${Date.now().toString(36)}_${safeName}`;
+  const mimeType = (newFile.type || (newType === 'pdf' ? 'application/pdf' : 'image/png')).slice(
+    0,
+    120,
+  );
+
+  const downloadUrl = await uploadFileToStorage(newStoragePath, newFile, mimeType, (loaded) => {
+    onProgress?.(Math.min(99, Math.round((loaded / Math.max(1, newFile.size)) * 100)));
+  });
+
+  if (item.storagePath) {
+    try {
+      await deleteObject(ref(storage, item.storagePath));
+    } catch {
+      // Ignore old missing file
+    }
+  }
+
+  const nextItem: FolderItem = {
+    ...item,
+    name: newFile.name.slice(0, 160),
+    type: newType,
+    storagePath: newStoragePath,
+    downloadUrl,
+    mimeType,
+    sizeBytes: newFile.size,
+    title: item.title || newFile.name.replace(/\.[^/.]+$/, '').slice(0, 160),
+  };
+
+  try {
+    await updateDoc(doc(db, 'projects', projectId, 'items', item.id), {
+      folderId: nextItem.folderId,
+      name: nextItem.name,
+      type: nextItem.type,
+      storagePath: nextItem.storagePath,
+      downloadUrl: nextItem.downloadUrl,
+      mimeType: nextItem.mimeType,
+      sizeBytes: nextItem.sizeBytes,
+      title: nextItem.title,
+      content: nextItem.content,
+      allowDownload: nextItem.allowDownload,
+      order: nextItem.order,
+      updatedAt: serverTimestamp(),
+    });
+    onProgress?.(100);
+    return nextItem;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `projects/${projectId}/items/${item.id}`);
+  }
+}
+
+export async function reorderFolderItems(
+  projectId: string,
+  orderedItems: FolderItem[],
+): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    orderedItems.forEach((item, index) => {
+      batch.update(doc(db, 'projects', projectId, 'items', item.id), {
+        order: index,
+        updatedAt: serverTimestamp(),
+      });
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `projects/${projectId}/items`);
+  }
+}
+
+export async function deleteFolderItem(projectId: string, item: FolderItem): Promise<void> {
+  if (item.storagePath) {
+    try {
+      await deleteObject(ref(storage, item.storagePath));
+    } catch {
+      // Ignore missing Storage file
+    }
+  }
+  try {
+    await deleteDoc(doc(db, 'projects', projectId, 'items', item.id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `projects/${projectId}/items/${item.id}`);
+  }
+}
+
+// ==========================================
+// PUBLISH IMMUTABLE-LINK SNAPSHOT
+// ==========================================
+
+export interface PublishProjectSnapshotInput {
+  project: SavedProject;
+  name: string;
+  category: string;
+  authorName: string;
+  description: string;
+  documentation: string;
+  isPublic: boolean;
+  sourceUnit: SourceUnit;
+  scaleFactor: number;
+  transformSettings: ModelTransformSettings;
+  viewerSettings: ViewerSettings;
+  cameraSettings: CameraSettings;
+  lightingSettings: LightingSettings;
+  environmentSettings: EnvironmentSettings;
+  orientedBounds: { width: number; height: number; depth: number };
+}
+
+export async function publishProjectSnapshot(
+  input: PublishProjectSnapshotInput,
+): Promise<{
+  shareId: string;
+  sharePath: string;
+  publishedVersion: number;
+}> {
+  const user = auth.currentUser;
+  if (!user || user.uid !== input.project.ownerId) {
+    throw new Error('Debes iniciar sesión como propietario para publicar este proyecto.');
+  }
+
+  const projectId = input.project.id;
+  const shareId = input.project.shareId || generatePermanentShareId();
+  const nextVersion = (input.project.publishedVersion ?? 0) + 1;
+
+  // 1. Save latest draft first so /projects/{projectId} is fully synced and has shareId
+  await saveEditorDraftState(projectId, {
+    name: input.name,
+    category: input.category,
+    authorName: input.authorName,
+    description: input.description,
+    documentation: input.documentation,
+    isPublic: input.isPublic,
+    sourceUnit: input.sourceUnit,
+    scaleFactor: input.scaleFactor,
+    transformSettings: input.transformSettings,
+    viewerSettings: input.viewerSettings,
+    cameraSettings: input.cameraSettings,
+    lightingSettings: input.lightingSettings,
+    environmentSettings: input.environmentSettings,
+    orientedBounds: input.orientedBounds,
+    publicationStatus: 'published',
+    draftVersion: (input.project.draftVersion ?? 1) + 1,
+    shareId,
+  });
+
+  // 2. Fetch fresh draft assets, folders, and items
+  const [assets, folders, items] = await Promise.all([
+    fetchProjectAssets(projectId),
+    fetchProjectFolders(projectId),
+    fetchProjectFolderItems(projectId),
+  ]);
+
+  // Only non-empty folders are exposed to visitors
+  const nonEmptyFolders = folders.filter((f) => items.some((it) => it.folderId === f.id));
+  const publishedFolderIds = new Set(nonEmptyFolders.map((f) => f.id));
+  const publishableItems = items.filter((it) => publishedFolderIds.has(it.folderId));
+
+  const safeStlColor = /^#[0-9a-fA-F]{6}$/.test(input.transformSettings.stlColor)
+    ? input.transformSettings.stlColor
+    : '';
+
+  const snapshotBase = {
+    shareId,
+    projectId,
+    ownerId: user.uid,
+    shareUsername: input.project.shareUsername,
+    isPublished: Boolean(input.isPublic),
+    title: input.name.trim().slice(0, 120) || input.project.primaryFileName,
+    category: input.category.trim().slice(0, 64),
+    authorName:
+      input.authorName.trim().slice(0, 120) ||
+      user.displayName ||
+      input.project.shareUsername,
+    description: input.description.trim().slice(0, 500),
+    documentation: input.documentation.trim().slice(0, 4000),
+    format: input.project.format,
+    sourceUnit: input.sourceUnit,
+    scaleFactor: input.scaleFactor,
+    orientationProfile: input.transformSettings.orientationProfile,
+    rotationX: Math.max(-360, Math.min(360, Math.round(input.transformSettings.rotationX))),
+    rotationY: Math.max(-360, Math.min(360, Math.round(input.transformSettings.rotationY))),
+    rotationZ: Math.max(-360, Math.min(360, Math.round(input.transformSettings.rotationZ))),
+    centerModel: Boolean(input.transformSettings.centerModel),
+    alignToBase: Boolean(input.transformSettings.alignToBase),
+    stlColor: safeStlColor,
+    primaryFileName: input.project.primaryFileName,
+    primaryFilePath: input.project.primaryFilePath,
+    primaryStoragePath: input.project.primaryStoragePath,
+    primaryDownloadUrl: input.project.primaryDownloadUrl,
+    primarySizeBytes: input.project.primarySizeBytes,
+    hasMtl: input.project.hasMtl,
+    companionCount: input.project.companionCount,
+    meshCount: input.project.meshCount,
+    vertexCount: input.project.vertexCount,
+    triangleCount: input.project.triangleCount,
+    boundsWidth: Number(input.orientedBounds.width.toFixed(4)),
+    boundsHeight: Number(input.orientedBounds.height.toFixed(4)),
+    boundsDepth: Number(input.orientedBounds.depth.toFixed(4)),
+    viewerSettings: sanitizeViewerSettings({
+      ...input.viewerSettings,
+      sourceUnit: input.sourceUnit,
+      scaleFactor: input.scaleFactor,
+    }),
+    cameraSettings: sanitizeCameraSettings(input.cameraSettings),
+    lightingSettings: sanitizeLightingSettings(input.lightingSettings),
+    environmentSettings: sanitizeEnvironmentSettings(input.environmentSettings),
+    publishedVersion: nextVersion,
+  };
+
+  // 3. Commit parent publishedProjects/{shareId} doc FIRST so exists() succeeds for subcollections
+  const pubRef = doc(db, 'publishedProjects', shareId);
+  try {
+    const existingPub = await getDoc(pubRef);
+    if (existingPub.exists()) {
+      await updateDoc(pubRef, {
+        ...snapshotBase,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(pubRef, {
+        ...snapshotBase,
+        publishedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `publishedProjects/${shareId}`);
+  }
+
+  // 4. Sync published subcollections (assets, non-empty folders, items)
+  try {
+    const [existingAssetsSnap, existingFoldersSnap, existingItemsSnap] = await Promise.all([
+      getDocs(
+        query(
+          collection(db, 'publishedProjects', shareId, 'assets'),
+          where('ownerId', '==', user.uid),
+          limit(200),
+        ),
+      ),
+      getDocs(
+        query(
+          collection(db, 'publishedProjects', shareId, 'folders'),
+          where('ownerId', '==', user.uid),
+          limit(200),
+        ),
+      ),
+      getDocs(
+        query(
+          collection(db, 'publishedProjects', shareId, 'items'),
+          where('ownerId', '==', user.uid),
+          limit(500),
+        ),
+      ),
+    ]);
+
+    const batch = writeBatch(db);
+    const nextAssetIds = new Set(assets.map((a) => a.id));
+    const nextFolderIds = new Set(nonEmptyFolders.map((f) => f.id));
+    const nextItemIds = new Set(publishableItems.map((i) => i.id));
+
+    existingAssetsSnap.docs.forEach((d) => {
+      if (!nextAssetIds.has(d.id)) batch.delete(d.ref);
+    });
+    existingFoldersSnap.docs.forEach((d) => {
+      if (!nextFolderIds.has(d.id)) batch.delete(d.ref);
+    });
+    existingItemsSnap.docs.forEach((d) => {
+      if (!nextItemIds.has(d.id)) batch.delete(d.ref);
+    });
+
+    assets.forEach((asset) => {
+      batch.set(doc(db, 'publishedProjects', shareId, 'assets', asset.id), {
+        id: asset.id,
+        shareId,
+        projectId,
+        ownerId: user.uid,
+        isPublished: Boolean(input.isPublic),
+        role: asset.role,
+        fileName: asset.fileName,
+        relativePath: asset.relativePath,
+        storagePath: asset.storagePath,
+        downloadUrl: asset.downloadUrl,
+        mimeType: asset.mimeType,
+        sizeBytes: asset.sizeBytes,
+        createdAt: serverTimestamp(),
+      });
+    });
+
+    nonEmptyFolders.forEach((folder, idx) => {
+      batch.set(doc(db, 'publishedProjects', shareId, 'folders', folder.id), {
+        id: folder.id,
+        shareId,
+        projectId,
+        ownerId: user.uid,
+        isPublished: Boolean(input.isPublic),
+        name: folder.name,
+        icon: folder.icon,
+        order: idx,
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    publishableItems.forEach((item) => {
+      batch.set(doc(db, 'publishedProjects', shareId, 'items', item.id), {
+        id: item.id,
+        shareId,
+        projectId,
+        folderId: item.folderId,
+        ownerId: user.uid,
+        isPublished: Boolean(input.isPublic),
+        name: item.name,
+        type: item.type,
+        storagePath: item.storagePath,
+        downloadUrl: item.downloadUrl,
+        mimeType: item.mimeType,
+        sizeBytes: item.sizeBytes,
+        title: item.title,
+        content: item.content,
+        allowDownload: item.allowDownload,
+        order: item.order,
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `publishedProjects/${shareId}/snapshot`);
+  }
+
+  // 5. Record publishedVersion & publishedAt on draft project
+  try {
+    const projectUpdate: Record<string, unknown> = {
+      publicationStatus: 'published',
+      publishedVersion: nextVersion,
+      updatedAt: serverTimestamp(),
+    };
+    if (!input.project.publishedAt) {
+      projectUpdate.publishedAt = serverTimestamp();
+    }
+    await updateDoc(doc(db, 'projects', projectId), projectUpdate);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `projects/${projectId}`);
+  }
+
+  return {
+    shareId,
+    sharePath: `/p/${shareId}`,
+    publishedVersion: nextVersion,
+  };
+}
+
+// ==========================================
+// PUBLIC VISITOR FETCH (SHARE ID + LEGACY)
+// ==========================================
+
+export async function fetchPublishedProjectByShareId(shareId: string): Promise<{
+  published: PublishedProject;
+  assets: SavedProjectAsset[];
+  folders: ProjectFolder[];
+  items: FolderItem[];
+}> {
+  const cleanShareId = shareId.trim();
+  if (!/^[a-zA-Z0-9_\-]{8,128}$/.test(cleanShareId)) {
+    throw new Error('El código del proyecto en el enlace no es válido.');
+  }
+
+  let snap;
+  try {
+    snap = await getDoc(doc(db, 'publishedProjects', cleanShareId));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('insufficient')) {
+      throw new Error(
+        'Este proyecto es privado o aún no fue publicado para acceso público.',
+      );
+    }
+    throw new Error(`No se pudo consultar el proyecto (${msg}).`);
+  }
+
+  if (!snap.exists()) {
+    throw new Error('No encontramos ningún proyecto publicado asociado a este enlace.');
+  }
+
+  const published = snap.data() as PublishedProject;
+  const isOwner = Boolean(auth.currentUser?.uid && auth.currentUser.uid === published.ownerId);
+
+  if (!published.isPublished && !isOwner) {
+    throw new Error('Este proyecto se encuentra en modo privado.');
+  }
+
+  try {
+    const assetsQuery = published.isPublished
+      ? query(
+          collection(db, 'publishedProjects', cleanShareId, 'assets'),
+          where('isPublished', '==', true),
+          limit(100),
+        )
+      : query(
+          collection(db, 'publishedProjects', cleanShareId, 'assets'),
+          where('ownerId', '==', auth.currentUser?.uid || ''),
+          limit(100),
+        );
+
+    const foldersQuery = published.isPublished
+      ? query(
+          collection(db, 'publishedProjects', cleanShareId, 'folders'),
+          where('isPublished', '==', true),
+          limit(200),
+        )
+      : query(
+          collection(db, 'publishedProjects', cleanShareId, 'folders'),
+          where('ownerId', '==', auth.currentUser?.uid || ''),
+          limit(200),
+        );
+
+    const itemsQuery = published.isPublished
+      ? query(
+          collection(db, 'publishedProjects', cleanShareId, 'items'),
+          where('isPublished', '==', true),
+          limit(500),
+        )
+      : query(
+          collection(db, 'publishedProjects', cleanShareId, 'items'),
+          where('ownerId', '==', auth.currentUser?.uid || ''),
+          limit(500),
+        );
+
+    const [assetsSnap, foldersSnap, itemsSnap] = await Promise.all([
+      getDocs(assetsQuery),
+      getDocs(foldersQuery),
+      getDocs(itemsQuery),
+    ]);
+
+    const assets = assetsSnap.docs.map((d) => d.data() as SavedProjectAsset);
+    const items = itemsSnap.docs
+      .map((d) => d.data() as FolderItem)
+      .sort((a, b) => a.order - b.order);
+    const folders = foldersSnap.docs
+      .map((d) => d.data() as ProjectFolder)
+      .filter((f) => items.some((it) => it.folderId === f.id))
+      .sort((a, b) => a.order - b.order);
+
+    return { published, assets, folders, items };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `publishedProjects/${cleanShareId}`);
+  }
+}
+
+/**
+ * Legacy route compatibility (/p/:username/:id).
+ * Works for pre-v2 public projects without sharing draft v2 state.
+ */
+export async function fetchPublicProjectByRoute(
+  username: string,
+  projectId: string,
+): Promise<{ project: SavedProject; assets: SavedProjectAsset[] }> {
+  const cleanId = projectId.trim();
+  const cleanUser = username.trim().toLowerCase();
+
+  if (!/^[a-zA-Z0-9_\-]+$/.test(cleanId) || cleanId.length > 128) {
+    throw new Error('El identificador del proyecto en el enlace no es válido.');
+  }
+
+  const projectPath = `projects/${cleanId}`;
+  let snap;
+  try {
+    snap = await getDoc(doc(db, 'projects', cleanId));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('insufficient')) {
+      throw new Error(
+        'Este proyecto es privado o requiere su enlace permanente publicado (/p/...).',
+      );
+    }
+    throw new Error(`No se pudo consultar el proyecto (${msg}).`);
+  }
+
+  if (!snap.exists()) {
+    throw new Error('No encontramos ningún proyecto asociado a este enlace.');
+  }
+
+  const project = snap.data() as SavedProject;
+  const isOwner = Boolean(auth.currentUser?.uid && auth.currentUser.uid === project.ownerId);
+
+  if (!project.isPublic && !isOwner) {
+    throw new Error('Este proyecto no está publicado para acceso público.');
+  }
+
+  if (
+    project.shareUsername &&
+    cleanUser &&
+    project.shareUsername.toLowerCase() !== cleanUser
+  ) {
+    throw new Error(
+      `El enlace no coincide con el propietario del proyecto (@${cleanUser}).`,
+    );
+  }
+
+  const assetsPath = `${projectPath}/assets`;
+  try {
+    const assetsQuery = project.isPublic
+      ? query(
+          collection(db, 'projects', cleanId, 'assets'),
+          where('isPublic', '==', true),
+          limit(100),
+        )
+      : query(
+          collection(db, 'projects', cleanId, 'assets'),
+          where('ownerId', '==', auth.currentUser?.uid || ''),
+          limit(100),
+        );
+    const assetsSnap = await getDocs(assetsQuery);
+    const assets = assetsSnap.docs.map((d) => d.data() as SavedProjectAsset);
+    return { project, assets };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, assetsPath);
+  }
+}
+
+export async function updateProjectTransformSettings(
+  projectId: string,
+  sourceUnit: SourceUnit,
+  scaleFactor: number,
+  transformSettings: ModelTransformSettings,
+  orientedBounds?: { width: number; height: number; depth: number },
+): Promise<void> {
+  const path = `projects/${projectId}`;
+  const safeStlColor = /^#[0-9a-fA-F]{6}$/.test(transformSettings.stlColor)
+    ? transformSettings.stlColor
+    : '';
+  const payload: Record<string, unknown> = {
+    sourceUnit,
+    scaleFactor,
+    orientationProfile: transformSettings.orientationProfile,
+    rotationX: Math.max(-360, Math.min(360, Math.round(transformSettings.rotationX))),
+    rotationY: Math.max(-360, Math.min(360, Math.round(transformSettings.rotationY))),
+    rotationZ: Math.max(-360, Math.min(360, Math.round(transformSettings.rotationZ))),
+    centerModel: Boolean(transformSettings.centerModel),
+    alignToBase: Boolean(transformSettings.alignToBase),
+    stlColor: safeStlColor,
+    updatedAt: serverTimestamp(),
+  };
+  if (orientedBounds) {
+    payload.boundsWidth = Number(orientedBounds.width.toFixed(4));
+    payload.boundsHeight = Number(orientedBounds.height.toFixed(4));
+    payload.boundsDepth = Number(orientedBounds.depth.toFixed(4));
+  }
+  try {
+    await updateDoc(doc(db, 'projects', projectId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function setProjectVisibility(
+  projectId: string,
+  isPublic: boolean,
+): Promise<void> {
+  const path = `projects/${projectId}`;
+  try {
+    const [projSnap, assets] = await Promise.all([
+      getDoc(doc(db, 'projects', projectId)),
+      fetchProjectAssets(projectId),
+    ]);
+    const proj = projSnap.data() as SavedProject | undefined;
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'projects', projectId), {
+      isPublic,
+      updatedAt: serverTimestamp(),
+    });
+    for (const asset of assets) {
+      batch.update(doc(db, 'projects', projectId, 'assets', asset.id), {
+        isPublic,
+      });
+    }
+    await batch.commit();
+
+    if (proj?.shareId && (proj.publishedVersion ?? 0) > 0) {
+      const pubRef = doc(db, 'publishedProjects', proj.shareId);
+      const pubSnap = await getDoc(pubRef);
+      if (pubSnap.exists()) {
+        await updateDoc(pubRef, {
+          isPublished: isPublic,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSavedProject(project: SavedProject): Promise<void> {
+  const [assets, folders, items] = await Promise.all([
+    fetchProjectAssets(project.id),
+    fetchProjectFolders(project.id),
+    fetchProjectFolderItems(project.id),
+  ]);
+
+  for (const asset of assets) {
+    try {
+      await deleteObject(ref(storage, asset.storagePath));
+    } catch {
+      // Ignore already missing Storage object
+    }
+  }
+  for (const item of items) {
+    if (item.storagePath) {
+      try {
+        await deleteObject(ref(storage, item.storagePath));
+      } catch {
+        // Ignore missing Storage object
+      }
+    }
+  }
+
+  try {
+    const batch = writeBatch(db);
+    assets.forEach((a) => batch.delete(doc(db, 'projects', project.id, 'assets', a.id)));
+    items.forEach((i) => batch.delete(doc(db, 'projects', project.id, 'items', i.id)));
+    folders.forEach((f) => batch.delete(doc(db, 'projects', project.id, 'folders', f.id)));
+    batch.delete(doc(db, 'projects', project.id));
+
+    if (project.shareId) {
+      const uid = auth.currentUser?.uid || '';
+      const [pubAssets, pubFolders, pubItems] = await Promise.all([
+        getDocs(
+          query(
+            collection(db, 'publishedProjects', project.shareId, 'assets'),
+            where('ownerId', '==', uid),
+            limit(200),
+          ),
+        ),
+        getDocs(
+          query(
+            collection(db, 'publishedProjects', project.shareId, 'folders'),
+            where('ownerId', '==', uid),
+            limit(200),
+          ),
+        ),
+        getDocs(
+          query(
+            collection(db, 'publishedProjects', project.shareId, 'items'),
+            where('ownerId', '==', uid),
+            limit(500),
+          ),
+        ),
+      ]);
+      pubAssets.docs.forEach((d) => batch.delete(d.ref));
+      pubFolders.docs.forEach((d) => batch.delete(d.ref));
+      pubItems.docs.forEach((d) => batch.delete(d.ref));
+      batch.delete(doc(db, 'publishedProjects', project.shareId));
+    }
+
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `projects/${project.id}`);
+  }
+}
