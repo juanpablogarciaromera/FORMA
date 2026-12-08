@@ -99,6 +99,182 @@
       },
       "required": ["preset", "intensity", "rotationDeg"]
     },
+    "FloorSettings": {
+      "title": "FloorSettings",
+      "description": "Environment Studio Phase 1 floor surface customization (solid color, material preset, custom texture URL, UV repeat/scale/rotation, and PBR roughness/metalness/reflectivity).",
+      "type": "object",
+      "properties": {
+        "mode": { "type": "string", "enum": ["solid", "material", "custom"] },
+        "visible": { "type": "boolean" },
+        "color": { "type": "string", "maxLength": 16, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "materialId": { "type": "string", "maxLength": 64 },
+        "customTextureUrl": { "type": "string", "maxLength": 2048 },
+        "customTextureStoragePath": { "type": "string", "maxLength": 400 },
+        "customTextureName": { "type": "string", "maxLength": 160 },
+        "textureScale": { "type": "number" },
+        "repeatX": { "type": "number" },
+        "repeatY": { "type": "number" },
+        "rotationDeg": { "type": "number" },
+        "textureFit": { "type": "string", "enum": ["repeat", "fit", "stretch"] },
+        "roughness": { "type": "number" },
+        "metalness": { "type": "number" },
+        "reflectivity": { "type": "number" }
+      },
+      "required": [
+        "mode", "visible", "color", "materialId", "customTextureUrl",
+        "customTextureStoragePath", "customTextureName", "textureScale",
+        "repeatX", "repeatY", "rotationDeg", "textureFit",
+        "roughness", "metalness", "reflectivity"
+      ]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Custom 3D extruded floor platform geometry (shape, dimensions/units, edge profile, elevation, material/texture UVs, and shadows).",
+      "type": "object",
+      "properties": {
+        "visible": { "type": "boolean" },
+        "shape": {
+          "type": "string",
+          "enum": ["circle", "ellipse", "square", "rectangle", "rounded_rectangle", "triangle", "organic"]
+        },
+        "dimensionUnit": { "type": "string", "enum": ["mm", "cm", "m"] },
+        "width": { "type": "number" },
+        "depth": { "type": "number" },
+        "thickness": { "type": "number" },
+        "lockAspectRatio": { "type": "boolean" },
+        "edgeStyle": { "type": "string", "enum": ["sharp", "smooth", "bevel"] },
+        "cornerRadius": { "type": "number" },
+        "organicLobes": { "type": "number" },
+        "organicIrregularity": { "type": "number" },
+        "elevation": { "type": "number" },
+        "posX": { "type": "number" },
+        "posZ": { "type": "number" },
+        "rotationDeg": { "type": "number" },
+        "mode": { "type": "string", "enum": ["solid", "material", "custom"] },
+        "color": { "type": "string", "maxLength": 16, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "materialId": { "type": "string", "maxLength": 64 },
+        "customTextureUrl": { "type": "string", "maxLength": 2048 },
+        "customTextureStoragePath": { "type": "string", "maxLength": 400 },
+        "customTextureName": { "type": "string", "maxLength": 160 },
+        "textureScale": { "type": "number" },
+        "repeatX": { "type": "number" },
+        "repeatY": { "type": "number" },
+        "textureRotationDeg": { "type": "number" },
+        "textureFit": { "type": "string", "enum": ["repeat", "fit", "stretch"] },
+        "roughness": { "type": "number" },
+        "metalness": { "type": "number" },
+        "reflectivity": { "type": "number" },
+        "receiveShadow": { "type": "boolean" },
+        "castShadow": { "type": "boolean" }
+      },
+      "required": [
+        "visible", "shape", "dimensionUnit", "width", "depth", "thickness",
+        "lockAspectRatio", "edgeStyle", "cornerRadius", "organicLobes",
+        "organicIrregularity", "elevation", "posX", "posZ", "rotationDeg",
+        "mode", "color", "materialId", "customTextureUrl",
+        "customTextureStoragePath", "customTextureName", "textureScale",
+        "repeatX", "repeatY", "textureRotationDeg", "textureFit",
+        "roughness", "metalness", "reflectivity", "receiveShadow", "castShadow"
+      ]
+    },
+    "WallSettings": {
+      "title": "WallSettings",
+      "description": "Environment Studio Phase 2 vertical studio wall surface customization and selective blur.",
+      "type": "object",
+      "properties": {
+        "mode": { "type": "string", "enum": ["solid", "material", "custom"] },
+        "visible": { "type": "boolean" },
+        "color": { "type": "string", "maxLength": 16, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "materialId": { "type": "string", "maxLength": 64 },
+        "customTextureUrl": { "type": "string", "maxLength": 2048 },
+        "customTextureStoragePath": { "type": "string", "maxLength": 400 },
+        "customTextureName": { "type": "string", "maxLength": 160 },
+        "textureScale": { "type": "number" },
+        "repeatX": { "type": "number" },
+        "repeatY": { "type": "number" },
+        "rotationDeg": { "type": "number" },
+        "textureFit": { "type": "string", "enum": ["repeat", "fit", "stretch"] },
+        "roughness": { "type": "number" },
+        "metalness": { "type": "number" },
+        "reflectivity": { "type": "number" },
+        "blur": { "type": "number" }
+      },
+      "required": [
+        "mode", "visible", "color", "materialId", "customTextureUrl",
+        "customTextureStoragePath", "customTextureName", "textureScale",
+        "repeatX", "repeatY", "rotationDeg", "textureFit",
+        "roughness", "metalness", "reflectivity", "blur"
+      ]
+    },
+    "SceneBackdropSettings": {
+      "title": "SceneBackdropSettings",
+      "description": "Environment Studio Phase 2 photographic backdrop framing and selective background blur.",
+      "type": "object",
+      "properties": {
+        "visible": { "type": "boolean" },
+        "sceneId": { "type": "string", "maxLength": 64 },
+        "category": { "type": "string", "enum": ["Interiores", "Exteriores", "Industriales"] },
+        "customImageUrl": { "type": "string", "maxLength": 2048 },
+        "customImageStoragePath": { "type": "string", "maxLength": 400 },
+        "customImageName": { "type": "string", "maxLength": 160 },
+        "imageFit": { "type": "string", "enum": ["cover", "contain", "manual"] },
+        "posX": { "type": "number" },
+        "posY": { "type": "number" },
+        "zoom": { "type": "number" },
+        "backgroundBlur": { "type": "number" }
+      },
+      "required": [
+        "visible", "sceneId", "category", "customImageUrl",
+        "customImageStoragePath", "customImageName", "imageFit",
+        "posX", "posY", "zoom", "backgroundBlur"
+      ]
+    },
+    "PersonalGalleryImage": {
+      "title": "PersonalGalleryImage",
+      "description": "Owner-private personal gallery image metadata stored in Firestore while binary resides in Firebase Storage.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "storagePath": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "downloadUrl": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "sizeBytes": { "type": "number" },
+        "width": { "type": "number" },
+        "height": { "type": "number" },
+        "usages": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "projectId", "ownerId", "fileName", "storagePath", "downloadUrl",
+        "mimeType", "sizeBytes", "width", "height", "usages", "createdAt", "updatedAt"
+      ]
+    },
+    "EnvironmentCombinationPreset": {
+      "title": "EnvironmentCombinationPreset",
+      "description": "Saved combination preset capturing Floor, Wall, and SceneBackdrop configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 200 },
+        "floorSettings": { "$ref": "#/entities/FloorSettings" },
+        "wallSettings": { "$ref": "#/entities/WallSettings" },
+        "sceneBackdropSettings": { "$ref": "#/entities/SceneBackdropSettings" },
+        "platformSettings": { "$ref": "#/entities/PlatformSettings" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "projectId", "ownerId", "name", "description",
+        "floorSettings", "wallSettings", "sceneBackdropSettings", "createdAt", "updatedAt"
+      ]
+    },
     "ModelProject": {
       "title": "ModelProject",
       "description": "Editor workspace and draft state for a 3D presentation project. Original 3D files and folder attachments live in Firebase Storage.",
@@ -176,6 +352,10 @@
         "cameraSettings": { "$ref": "#/entities/CameraSettings" },
         "lightingSettings": { "$ref": "#/entities/LightingSettings" },
         "environmentSettings": { "$ref": "#/entities/EnvironmentSettings" },
+        "floorSettings": { "$ref": "#/entities/FloorSettings" },
+        "wallSettings": { "$ref": "#/entities/WallSettings" },
+        "sceneBackdropSettings": { "$ref": "#/entities/SceneBackdropSettings" },
+        "platformSettings": { "$ref": "#/entities/PlatformSettings" },
         "publishedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -301,6 +481,10 @@
         "cameraSettings": { "$ref": "#/entities/CameraSettings" },
         "lightingSettings": { "$ref": "#/entities/LightingSettings" },
         "environmentSettings": { "$ref": "#/entities/EnvironmentSettings" },
+        "floorSettings": { "$ref": "#/entities/FloorSettings" },
+        "wallSettings": { "$ref": "#/entities/WallSettings" },
+        "sceneBackdropSettings": { "$ref": "#/entities/SceneBackdropSettings" },
+        "platformSettings": { "$ref": "#/entities/PlatformSettings" },
         "publishedVersion": { "type": "number" },
         "publishedAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -406,6 +590,14 @@
     "/projects/{projectId}/items/{itemId}": {
       "schema": { "$ref": "#/entities/FolderItem" },
       "description": "Private draft documentation items (PDF, images, renders, photos, text) managed inside the Editor."
+    },
+    "/projects/{projectId}/galleryImages/{imageId}": {
+      "schema": { "$ref": "#/entities/PersonalGalleryImage" },
+      "description": "Owner-private personal gallery image metadata referencing Storage uploads reused across Floor, Wall, Scene, and Platform."
+    },
+    "/projects/{projectId}/presets/{presetId}": {
+      "schema": { "$ref": "#/entities/EnvironmentCombinationPreset" },
+      "description": "Owner-private Environment Studio combination presets."
     },
     "/publishedProjects/{shareId}": {
       "schema": { "$ref": "#/entities/PublishedProject" },

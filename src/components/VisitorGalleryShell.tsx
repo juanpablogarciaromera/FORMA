@@ -25,15 +25,19 @@ import { isHexColorDark, resolveBackgroundHex } from '../lib/studioLighting';
 import type {
   CameraSettings,
   EnvironmentSettings,
+  FloorSettings,
   FolderIconId,
   FolderItem,
   LightingSettings,
   LoadedModelStats,
   ModelFormat,
   ModelTransformSettings,
+  PlatformSettings,
   ProjectFolder,
+  SceneBackdropSettings,
   SourceUnit,
   ViewerSettings,
+  WallSettings,
 } from '../types/model3d';
 import DocumentViewerContent from './DocumentViewerContent';
 import FormaViewport3D, { type FormaViewportHandle } from './FormaViewport3D';
@@ -56,6 +60,10 @@ export interface VisitorGalleryShellProps {
   cameraSettings: CameraSettings;
   lightingSettings: LightingSettings;
   environmentSettings: EnvironmentSettings;
+  floorSettings?: FloorSettings;
+  platformSettings?: PlatformSettings;
+  wallSettings?: WallSettings;
+  sceneBackdropSettings?: SceneBackdropSettings;
   folders: ProjectFolder[];
   items: FolderItem[];
   isLoading: boolean;
@@ -103,6 +111,10 @@ export default function VisitorGalleryShell({
   cameraSettings,
   lightingSettings,
   environmentSettings,
+  floorSettings,
+  platformSettings,
+  wallSettings,
+  sceneBackdropSettings,
   folders,
   items,
   isLoading,
@@ -137,7 +149,11 @@ export default function VisitorGalleryShell({
     viewerSettings.backgroundPreset,
     viewerSettings.backgroundColor,
   );
-  const isDarkCanvas = isHexColorDark(bgHex);
+  const hasPhotoBackdrop = Boolean(
+    sceneBackdropSettings?.visible &&
+      (sceneBackdropSettings.customImageUrl || sceneBackdropSettings.sceneId),
+  );
+  const isDarkCanvas = hasPhotoBackdrop ? false : isHexColorDark(bgHex);
 
   const effectiveSelectedFolderId = useMemo(() => {
     if (selectedFolderId && nonEmptyFolders.some((f) => f.id === selectedFolderId)) {
@@ -295,6 +311,10 @@ export default function VisitorGalleryShell({
             cameraSettings={cameraSettings}
             lightingSettings={lightingSettings}
             environmentSettings={environmentSettings}
+            floorSettings={floorSettings}
+            platformSettings={platformSettings}
+            wallSettings={wallSettings}
+            sceneBackdropSettings={sceneBackdropSettings}
             isLoading={isLoading}
             loadingLabel={loadingLabel}
             loadingPercent={loadingPercent}

@@ -1,4 +1,4 @@
-import { useRef, useState, type DragEvent } from 'react';
+import { useEffect, useRef, useState, type DragEvent } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -33,6 +33,8 @@ interface EditorContentPanelProps {
   hasLoadedModel: boolean;
   folders: ProjectFolder[];
   items: FolderItem[];
+  controlledSelectedFolderId?: string | null;
+  onSelectFolder?: (folderId: string | null) => void;
   onSignIn: () => Promise<void>;
   onInitializeDraftProject: () => Promise<void>;
   onCreateFolder: (name: string, icon: FolderIconId) => Promise<void>;
@@ -90,6 +92,8 @@ export default function EditorContentPanel({
   hasLoadedModel,
   folders,
   items,
+  controlledSelectedFolderId,
+  onSelectFolder,
   onSignIn,
   onInitializeDraftProject,
   onCreateFolder,
@@ -103,7 +107,18 @@ export default function EditorContentPanel({
   onReorderItems,
   onDeleteItem,
 }: EditorContentPanelProps) {
-  const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
+  const [selectedFolderId, setSelectedFolderIdState] = useState<string | null>(
+    controlledSelectedFolderId ?? null,
+  );
+  useEffect(() => {
+    if (controlledSelectedFolderId !== undefined && controlledSelectedFolderId !== selectedFolderId) {
+      setSelectedFolderIdState(controlledSelectedFolderId);
+    }
+  }, [controlledSelectedFolderId, selectedFolderId]);
+  const setSelectedFolderId = (id: string | null) => {
+    setSelectedFolderIdState(id);
+    onSelectFolder?.(id);
+  };
   const [newFolderName, setNewFolderName] = useState('');
   const [newFolderIcon, setNewFolderIcon] = useState<FolderIconId>('folder');
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null);

@@ -22,11 +22,18 @@ import {
 import {
   DEFAULT_CAMERA_SETTINGS,
   DEFAULT_ENVIRONMENT_SETTINGS,
+  DEFAULT_FLOOR_SETTINGS,
   DEFAULT_LIGHTING_SETTINGS,
+  DEFAULT_PLATFORM_SETTINGS,
+  DEFAULT_SCENE_BACKDROP_SETTINGS,
   DEFAULT_TRANSFORM_SETTINGS,
   DEFAULT_VIEWER_SETTINGS,
+  DEFAULT_WALL_SETTINGS,
   type CameraSettings,
+  type EnvironmentCombinationPreset,
   type EnvironmentSettings,
+  type EnvironmentSurfaceTarget,
+  type FloorSettings,
   type FolderIconId,
   type FolderItem,
   type FolderItemType,
@@ -34,14 +41,19 @@ import {
   type LoadedModelStats,
   type ModelBundle,
   type ModelTransformSettings,
+  type PersonalGalleryImage,
+  type PlatformSettings,
   type ProjectFolder,
   type PublicationStatus,
   type PublishedProject,
   type SavedProject,
   type SavedProjectAsset,
+  type SceneBackdropSettings,
   type SourceUnit,
   type ViewerSettings,
+  type WallSettings,
 } from '../types/model3d';
+import { readImageDimensions } from './environmentLibrary';
 import { auth, db, handleFirestoreError, OperationType, storage } from './firebase';
 
 function makeSafeId(prefix: string): string {
@@ -155,6 +167,455 @@ export function sanitizeEnvironmentSettings(
   };
 }
 
+export function sanitizeFloorSettings(input?: Partial<FloorSettings>): FloorSettings {
+  const base = { ...DEFAULT_FLOOR_SETTINGS, ...input };
+  const mode =
+    base.mode === 'solid' || base.mode === 'material' || base.mode === 'custom'
+      ? base.mode
+      : 'solid';
+  const textureFit =
+    base.textureFit === 'repeat' || base.textureFit === 'fit' || base.textureFit === 'stretch'
+      ? base.textureFit
+      : 'repeat';
+  const color = /^#[0-9a-fA-F]{6}$/.test(base.color) ? base.color.toLowerCase() : '#e5e7eb';
+  const materialId = /^[a-zA-Z0-9_\-]{0,64}$/.test(base.materialId || '')
+    ? base.materialId
+    : 'ceramica_blanca';
+
+  // Never persist ephemeral browser blob:/data: URLs into Firestore
+  const rawUrl = (base.customTextureUrl || '').trim();
+  const safeCustomUrl =
+    /^https?:\/\//i.test(rawUrl) && rawUrl.length <= 2048 ? rawUrl : '';
+  const safeStoragePath = safeCustomUrl
+    ? (base.customTextureStoragePath || '').trim().slice(0, 400)
+    : '';
+  const safeTextureName = safeCustomUrl
+    ? (base.customTextureName || '').trim().slice(0, 160)
+    : '';
+
+  const clamp = (val: unknown, fallback: number, min: number, max: number) => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, n));
+  };
+
+  return {
+    mode: mode === 'custom' && !safeCustomUrl ? 'solid' : mode,
+    visible: Boolean(base.visible),
+    color,
+    materialId,
+    customTextureUrl: safeCustomUrl,
+    customTextureStoragePath: safeStoragePath,
+    customTextureName: safeTextureName,
+    textureScale: Number(clamp(base.textureScale, 1, 0.1, 10).toFixed(3)),
+    repeatX: Number(clamp(base.repeatX, 6, 0.25, 40).toFixed(2)),
+    repeatY: Number(clamp(base.repeatY, 6, 0.25, 40).toFixed(2)),
+    rotationDeg: Math.round(clamp(base.rotationDeg, 0, 0, 360)),
+    textureFit,
+    roughness: Number(clamp(base.roughness, 0.65, 0, 1).toFixed(3)),
+    metalness: Number(clamp(base.metalness, 0, 0, 1).toFixed(3)),
+    reflectivity: Number(clamp(base.reflectivity, 0.45, 0, 2).toFixed(3)),
+  };
+}
+
+export async function uploadCustomFloorTexture(
+  projectId: string,
+  file: File,
+  onProgress?: (percent: number) => void,
+): Promise<{ storagePath: string; downloadUrl: string; fileName: string }> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Iniciá sesión para subir la textura de piso personalizada a Storage.');
+  }
+
+  const safeName = file.name.replace(/[^a-zA-Z0-9._\-]/g, '_').slice(0, 120);
+  const storagePath = `users/${user.uid}/projects/${projectId}/environment/floor/${Date.now().toString(36)}_${safeName}`;
+  const contentType = file.type || 'image/png';
+
+  const downloadUrl = await uploadFileToStorage(storagePath, file, contentType, (loaded) => {
+    const pct = Math.min(99, Math.round((loaded / Math.max(1, file.size)) * 100));
+    onProgress?.(pct);
+  });
+
+  onProgress?.(100);
+  return {
+    storagePath,
+    downloadUrl,
+    fileName: file.name.slice(0, 160),
+  };
+}
+
+export async function deleteCustomFloorTexture(storagePath: string): Promise<void> {
+  if (!storagePath) return;
+  try {
+    await deleteObject(ref(storage, storagePath));
+  } catch {
+    // Ignore missing Storage object
+  }
+}
+
+export function sanitizePlatformSettings(input?: Partial<PlatformSettings>): PlatformSettings {
+  const base = { ...DEFAULT_PLATFORM_SETTINGS, ...input };
+  const shape =
+    base.shape === 'circle' ||
+    base.shape === 'ellipse' ||
+    base.shape === 'square' ||
+    base.shape === 'rectangle' ||
+    base.shape === 'rounded_rectangle' ||
+    base.shape === 'triangle' ||
+    base.shape === 'organic'
+      ? base.shape
+      : 'circle';
+  const dimensionUnit =
+    base.dimensionUnit === 'mm' || base.dimensionUnit === 'cm' || base.dimensionUnit === 'm'
+      ? base.dimensionUnit
+      : 'm';
+  const edgeStyle =
+    base.edgeStyle === 'sharp' || base.edgeStyle === 'smooth' || base.edgeStyle === 'bevel'
+      ? base.edgeStyle
+      : 'bevel';
+  const mode =
+    base.mode === 'solid' || base.mode === 'material' || base.mode === 'custom'
+      ? base.mode
+      : 'solid';
+  const textureFit =
+    base.textureFit === 'repeat' || base.textureFit === 'fit' || base.textureFit === 'stretch'
+      ? base.textureFit
+      : 'repeat';
+  const color = /^#[0-9a-fA-F]{6}$/.test(base.color) ? base.color.toLowerCase() : '#eae7e1';
+  const materialId = /^[a-zA-Z0-9_\-]{0,64}$/.test(base.materialId || '')
+    ? base.materialId
+    : 'terrazo_beige';
+
+  const rawUrl = (base.customTextureUrl || '').trim();
+  const safeCustomUrl =
+    /^https?:\/\//i.test(rawUrl) && rawUrl.length <= 2048 ? rawUrl : '';
+  const safeStoragePath = safeCustomUrl
+    ? (base.customTextureStoragePath || '').trim().slice(0, 400)
+    : '';
+  const safeTextureName = safeCustomUrl
+    ? (base.customTextureName || '').trim().slice(0, 160)
+    : '';
+
+  const clamp = (val: unknown, fallback: number, min: number, max: number) => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, n));
+  };
+
+  return {
+    visible: Boolean(base.visible),
+    shape,
+    dimensionUnit,
+    width: Number(clamp(base.width, 3.2, 0.15, 30000).toFixed(3)),
+    depth: Number(clamp(base.depth, 3.2, 0.15, 30000).toFixed(3)),
+    thickness: Number(clamp(base.thickness, 0.08, 0.005, 2500).toFixed(3)),
+    lockAspectRatio: Boolean(base.lockAspectRatio),
+    edgeStyle,
+    cornerRadius: Number(clamp(base.cornerRadius, 0.24, 0, 15000).toFixed(3)),
+    organicLobes: Math.round(clamp(base.organicLobes, 5, 3, 8)),
+    organicIrregularity: Number(clamp(base.organicIrregularity, 0.16, 0, 0.38).toFixed(3)),
+    elevation: Number(clamp(base.elevation, 0, -10000, 10000).toFixed(3)),
+    posX: Number(clamp(base.posX, 0, -10000, 10000).toFixed(3)),
+    posZ: Number(clamp(base.posZ, 0, -10000, 10000).toFixed(3)),
+    rotationDeg: Math.round(clamp(base.rotationDeg, 0, -360, 360)),
+    mode: mode === 'custom' && !safeCustomUrl ? 'solid' : mode,
+    color,
+    materialId,
+    customTextureUrl: safeCustomUrl,
+    customTextureStoragePath: safeStoragePath,
+    customTextureName: safeTextureName,
+    textureScale: Number(clamp(base.textureScale, 1, 0.1, 10).toFixed(3)),
+    repeatX: Number(clamp(base.repeatX, 3, 0.25, 40).toFixed(2)),
+    repeatY: Number(clamp(base.repeatY, 3, 0.25, 40).toFixed(2)),
+    textureRotationDeg: Math.round(clamp(base.textureRotationDeg, 0, 0, 360)),
+    textureFit,
+    roughness: Number(clamp(base.roughness, 0.58, 0, 1).toFixed(3)),
+    metalness: Number(clamp(base.metalness, 0, 0, 1).toFixed(3)),
+    reflectivity: Number(clamp(base.reflectivity, 0.48, 0, 2).toFixed(3)),
+    receiveShadow: Boolean(base.receiveShadow),
+    castShadow: Boolean(base.castShadow),
+  };
+}
+
+export function sanitizeWallSettings(input?: Partial<WallSettings>): WallSettings {
+  const base = { ...DEFAULT_WALL_SETTINGS, ...input };
+  const mode =
+    base.mode === 'solid' || base.mode === 'material' || base.mode === 'custom'
+      ? base.mode
+      : 'solid';
+  const textureFit =
+    base.textureFit === 'repeat' || base.textureFit === 'fit' || base.textureFit === 'stretch'
+      ? base.textureFit
+      : 'repeat';
+  const color = /^#[0-9a-fA-F]{6}$/.test(base.color) ? base.color.toLowerCase() : '#faf6f0';
+  const materialId = /^[a-zA-Z0-9_\-]{0,64}$/.test(base.materialId || '')
+    ? base.materialId
+    : 'pared_hormigon_arq';
+
+  const rawUrl = (base.customTextureUrl || '').trim();
+  const safeCustomUrl =
+    /^https?:\/\//i.test(rawUrl) && rawUrl.length <= 2048 ? rawUrl : '';
+  const safeStoragePath = safeCustomUrl
+    ? (base.customTextureStoragePath || '').trim().slice(0, 400)
+    : '';
+  const safeTextureName = safeCustomUrl
+    ? (base.customTextureName || '').trim().slice(0, 160)
+    : '';
+
+  const clamp = (val: unknown, fallback: number, min: number, max: number) => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, n));
+  };
+
+  return {
+    mode: mode === 'custom' && !safeCustomUrl ? 'solid' : mode,
+    visible: Boolean(base.visible),
+    color,
+    materialId,
+    customTextureUrl: safeCustomUrl,
+    customTextureStoragePath: safeStoragePath,
+    customTextureName: safeTextureName,
+    textureScale: Number(clamp(base.textureScale, 1, 0.1, 10).toFixed(3)),
+    repeatX: Number(clamp(base.repeatX, 6, 0.25, 40).toFixed(2)),
+    repeatY: Number(clamp(base.repeatY, 6, 0.25, 40).toFixed(2)),
+    rotationDeg: Math.round(clamp(base.rotationDeg, 0, 0, 360)),
+    textureFit,
+    roughness: Number(clamp(base.roughness, 0.78, 0, 1).toFixed(3)),
+    metalness: Number(clamp(base.metalness, 0, 0, 1).toFixed(3)),
+    reflectivity: Number(clamp(base.reflectivity, 0.28, 0, 2).toFixed(3)),
+    blur: Math.round(clamp(base.blur, 0, 0, 100)),
+  };
+}
+
+export function sanitizeSceneBackdropSettings(
+  input?: Partial<SceneBackdropSettings>,
+): SceneBackdropSettings {
+  const base = { ...DEFAULT_SCENE_BACKDROP_SETTINGS, ...input };
+  const category =
+    base.category === 'Interiores' ||
+    base.category === 'Exteriores' ||
+    base.category === 'Industriales'
+      ? base.category
+      : 'Interiores';
+  const imageFit =
+    base.imageFit === 'cover' || base.imageFit === 'contain' || base.imageFit === 'manual'
+      ? base.imageFit
+      : 'cover';
+  const sceneId = /^[a-zA-Z0-9_\-]{0,64}$/.test(base.sceneId || '') ? base.sceneId : '';
+
+  const rawUrl = (base.customImageUrl || '').trim();
+  const safeCustomUrl =
+    /^https?:\/\//i.test(rawUrl) && rawUrl.length <= 2048 ? rawUrl : '';
+  const safeStoragePath = safeCustomUrl
+    ? (base.customImageStoragePath || '').trim().slice(0, 400)
+    : '';
+  const safeImageName = safeCustomUrl
+    ? (base.customImageName || '').trim().slice(0, 160)
+    : '';
+
+  const clamp = (val: unknown, fallback: number, min: number, max: number) => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, n));
+  };
+
+  return {
+    visible: Boolean(base.visible) && (Boolean(sceneId) || Boolean(safeCustomUrl)),
+    sceneId,
+    category,
+    customImageUrl: safeCustomUrl,
+    customImageStoragePath: safeStoragePath,
+    customImageName: safeImageName,
+    imageFit,
+    posX: Math.round(clamp(base.posX, 0, -100, 100)),
+    posY: Math.round(clamp(base.posY, 0, -100, 100)),
+    zoom: Number(clamp(base.zoom, 1, 0.5, 3).toFixed(2)),
+    backgroundBlur: Math.round(clamp(base.backgroundBlur, 0, 0, 100)),
+  };
+}
+
+function normalizeUsages(usages?: EnvironmentSurfaceTarget[]): EnvironmentSurfaceTarget[] {
+  const allowed: EnvironmentSurfaceTarget[] = ['floor', 'wall', 'scene', 'platform'];
+  const unique = new Set<EnvironmentSurfaceTarget>();
+  (usages || []).forEach((u) => {
+    if (allowed.includes(u)) unique.add(u);
+  });
+  return Array.from(unique);
+}
+
+export async function listProjectGalleryImages(
+  projectId: string,
+): Promise<PersonalGalleryImage[]> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return [];
+  const path = `projects/${projectId}/galleryImages`;
+  try {
+    const q = query(
+      collection(db, 'projects', projectId, 'galleryImages'),
+      where('ownerId', '==', uid),
+      limit(100),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as PersonalGalleryImage);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function uploadGalleryImage(
+  projectId: string,
+  file: File,
+  initialUsage?: EnvironmentSurfaceTarget,
+  onProgress?: (percent: number) => void,
+): Promise<PersonalGalleryImage> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Iniciá sesión para guardar imágenes en MY GALLERY.');
+  }
+
+  const imageId = makeSafeId('gal');
+  const safeName = file.name.replace(/[^a-zA-Z0-9._\-]/g, '_').slice(0, 120);
+  const storagePath = `users/${user.uid}/projects/${projectId}/gallery/${imageId}_${safeName}`;
+  const mimeType = (file.type || 'image/png').slice(0, 120);
+
+  const [dims, downloadUrl] = await Promise.all([
+    readImageDimensions(file),
+    uploadFileToStorage(storagePath, file, mimeType, (loaded) => {
+      const pct = Math.min(96, Math.round((loaded / Math.max(1, file.size)) * 96));
+      onProgress?.(pct);
+    }),
+  ]);
+
+  const usages = normalizeUsages(initialUsage ? [initialUsage] : []);
+  const payload = {
+    id: imageId,
+    projectId,
+    ownerId: user.uid,
+    fileName: file.name.slice(0, 160) || safeName,
+    storagePath,
+    downloadUrl,
+    mimeType,
+    sizeBytes: file.size,
+    width: Math.max(1, Math.round(dims.width)),
+    height: Math.max(1, Math.round(dims.height)),
+    usages,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'projects', projectId, 'galleryImages', imageId), payload);
+    onProgress?.(100);
+    return payload;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `projects/${projectId}/galleryImages/${imageId}`);
+  }
+}
+
+export async function updateGalleryImageUsages(
+  projectId: string,
+  imageId: string,
+  usages: EnvironmentSurfaceTarget[],
+): Promise<EnvironmentSurfaceTarget[]> {
+  const cleaned = normalizeUsages(usages);
+  try {
+    await updateDoc(doc(db, 'projects', projectId, 'galleryImages', imageId), {
+      usages: cleaned,
+      updatedAt: serverTimestamp(),
+    });
+    return cleaned;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `projects/${projectId}/galleryImages/${imageId}`);
+  }
+}
+
+export async function deleteGalleryImage(
+  projectId: string,
+  image: Pick<PersonalGalleryImage, 'id' | 'storagePath'>,
+): Promise<void> {
+  if (image.storagePath) {
+    try {
+      await deleteObject(ref(storage, image.storagePath));
+    } catch {
+      // Ignore missing Storage object
+    }
+  }
+  try {
+    await deleteDoc(doc(db, 'projects', projectId, 'galleryImages', image.id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `projects/${projectId}/galleryImages/${image.id}`);
+  }
+}
+
+export async function listEnvironmentPresets(
+  projectId: string,
+): Promise<EnvironmentCombinationPreset[]> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return [];
+  const path = `projects/${projectId}/presets`;
+  try {
+    const q = query(
+      collection(db, 'projects', projectId, 'presets'),
+      where('ownerId', '==', uid),
+      limit(50),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as EnvironmentCombinationPreset);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function saveEnvironmentPreset(
+  projectId: string,
+  input: {
+    name: string;
+    description?: string;
+    floorSettings: FloorSettings;
+    platformSettings?: PlatformSettings;
+    wallSettings: WallSettings;
+    sceneBackdropSettings: SceneBackdropSettings;
+  },
+): Promise<EnvironmentCombinationPreset> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Iniciá sesión para guardar combinaciones de ambiente.');
+
+  const presetId = makeSafeId('pre');
+  const payload = {
+    id: presetId,
+    projectId,
+    ownerId: user.uid,
+    name: input.name.trim().slice(0, 80) || 'Combinación de ambiente',
+    description: (input.description || '').trim().slice(0, 200),
+    floorSettings: sanitizeFloorSettings(input.floorSettings),
+    platformSettings: sanitizePlatformSettings(input.platformSettings),
+    wallSettings: sanitizeWallSettings(input.wallSettings),
+    sceneBackdropSettings: sanitizeSceneBackdropSettings(input.sceneBackdropSettings),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'projects', projectId, 'presets', presetId), payload);
+    return payload;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `projects/${projectId}/presets/${presetId}`);
+  }
+}
+
+export async function deleteEnvironmentPreset(
+  projectId: string,
+  presetId: string,
+): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'projects', projectId, 'presets', presetId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `projects/${projectId}/presets/${presetId}`);
+  }
+}
+
 export interface SaveProjectInput {
   name: string;
   category?: string;
@@ -171,6 +632,10 @@ export interface SaveProjectInput {
   cameraSettings?: CameraSettings;
   lightingSettings?: LightingSettings;
   environmentSettings?: EnvironmentSettings;
+  floorSettings?: FloorSettings;
+  platformSettings?: PlatformSettings;
+  wallSettings?: WallSettings;
+  sceneBackdropSettings?: SceneBackdropSettings;
   orientedBounds?: { width: number; height: number; depth: number };
   onUploadProgress?: (percent: number, label: string) => void;
 }
@@ -305,6 +770,10 @@ export async function saveModelProjectToFirebase(
   const cameraSettings = sanitizeCameraSettings(input.cameraSettings);
   const lightingSettings = sanitizeLightingSettings(input.lightingSettings);
   const environmentSettings = sanitizeEnvironmentSettings(input.environmentSettings);
+  const floorSettings = sanitizeFloorSettings(input.floorSettings);
+  const platformSettings = sanitizePlatformSettings(input.platformSettings);
+  const wallSettings = sanitizeWallSettings(input.wallSettings);
+  const sceneBackdropSettings = sanitizeSceneBackdropSettings(input.sceneBackdropSettings);
 
   const projectDocData = {
     id: projectId,
@@ -350,6 +819,10 @@ export async function saveModelProjectToFirebase(
     cameraSettings,
     lightingSettings,
     environmentSettings,
+    floorSettings,
+    platformSettings,
+    wallSettings,
+    sceneBackdropSettings,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -508,6 +981,10 @@ export interface SaveEditorDraftInput {
   cameraSettings: CameraSettings;
   lightingSettings: LightingSettings;
   environmentSettings: EnvironmentSettings;
+  floorSettings?: FloorSettings;
+  platformSettings?: PlatformSettings;
+  wallSettings?: WallSettings;
+  sceneBackdropSettings?: SceneBackdropSettings;
   orientedBounds?: { width: number; height: number; depth: number };
   publicationStatus: PublicationStatus;
   draftVersion: number;
@@ -554,6 +1031,10 @@ export async function saveEditorDraftState(
     cameraSettings: sanitizeCameraSettings(input.cameraSettings),
     lightingSettings: sanitizeLightingSettings(input.lightingSettings),
     environmentSettings: sanitizeEnvironmentSettings(input.environmentSettings),
+    floorSettings: sanitizeFloorSettings(input.floorSettings),
+    platformSettings: sanitizePlatformSettings(input.platformSettings),
+    wallSettings: sanitizeWallSettings(input.wallSettings),
+    sceneBackdropSettings: sanitizeSceneBackdropSettings(input.sceneBackdropSettings),
     publicationStatus: input.publicationStatus,
     draftVersion: Math.max(1, Math.round(input.draftVersion)),
     updatedAt: serverTimestamp(),
@@ -1017,6 +1498,10 @@ export interface PublishProjectSnapshotInput {
   cameraSettings: CameraSettings;
   lightingSettings: LightingSettings;
   environmentSettings: EnvironmentSettings;
+  floorSettings?: FloorSettings;
+  platformSettings?: PlatformSettings;
+  wallSettings?: WallSettings;
+  sceneBackdropSettings?: SceneBackdropSettings;
   orientedBounds: { width: number; height: number; depth: number };
 }
 
@@ -1051,6 +1536,10 @@ export async function publishProjectSnapshot(
     cameraSettings: input.cameraSettings,
     lightingSettings: input.lightingSettings,
     environmentSettings: input.environmentSettings,
+    floorSettings: input.floorSettings,
+    platformSettings: input.platformSettings,
+    wallSettings: input.wallSettings,
+    sceneBackdropSettings: input.sceneBackdropSettings,
     orientedBounds: input.orientedBounds,
     publicationStatus: 'published',
     draftVersion: (input.project.draftVersion ?? 1) + 1,
@@ -1118,6 +1607,10 @@ export async function publishProjectSnapshot(
     cameraSettings: sanitizeCameraSettings(input.cameraSettings),
     lightingSettings: sanitizeLightingSettings(input.lightingSettings),
     environmentSettings: sanitizeEnvironmentSettings(input.environmentSettings),
+    floorSettings: sanitizeFloorSettings(input.floorSettings),
+    platformSettings: sanitizePlatformSettings(input.platformSettings),
+    wallSettings: sanitizeWallSettings(input.wallSettings),
+    sceneBackdropSettings: sanitizeSceneBackdropSettings(input.sceneBackdropSettings),
     publishedVersion: nextVersion,
   };
 
@@ -1505,10 +1998,12 @@ export async function setProjectVisibility(
 }
 
 export async function deleteSavedProject(project: SavedProject): Promise<void> {
-  const [assets, folders, items] = await Promise.all([
+  const [assets, folders, items, galleryImages, presets] = await Promise.all([
     fetchProjectAssets(project.id),
     fetchProjectFolders(project.id),
     fetchProjectFolderItems(project.id),
+    listProjectGalleryImages(project.id),
+    listEnvironmentPresets(project.id),
   ]);
 
   for (const asset of assets) {
@@ -1527,12 +2022,25 @@ export async function deleteSavedProject(project: SavedProject): Promise<void> {
       }
     }
   }
+  for (const img of galleryImages) {
+    if (img.storagePath) {
+      try {
+        await deleteObject(ref(storage, img.storagePath));
+      } catch {
+        // Ignore missing Storage object
+      }
+    }
+  }
 
   try {
     const batch = writeBatch(db);
     assets.forEach((a) => batch.delete(doc(db, 'projects', project.id, 'assets', a.id)));
     items.forEach((i) => batch.delete(doc(db, 'projects', project.id, 'items', i.id)));
     folders.forEach((f) => batch.delete(doc(db, 'projects', project.id, 'folders', f.id)));
+    galleryImages.forEach((g) =>
+      batch.delete(doc(db, 'projects', project.id, 'galleryImages', g.id)),
+    );
+    presets.forEach((p) => batch.delete(doc(db, 'projects', project.id, 'presets', p.id)));
     batch.delete(doc(db, 'projects', project.id));
 
     if (project.shareId) {

@@ -37,23 +37,52 @@ import {
   resolveBackgroundHex,
 } from '../lib/studioLighting';
 import {
+  computeFloorUvTransform,
+  getFloorMaterialById,
+} from '../lib/floorMaterials';
+import {
+  computeSurfaceUvTransform,
+  getPhotoSceneById,
+  getWallMaterialById,
+} from '../lib/environmentLibrary';
+import {
+  buildPlatformGeometry,
+  getPlatformSceneDimensions,
+} from '../lib/platformGeometry';
+import {
   DEFAULT_CAMERA_SETTINGS,
   DEFAULT_ENVIRONMENT_SETTINGS,
+  DEFAULT_FLOOR_SETTINGS,
   DEFAULT_LIGHTING_SETTINGS,
+  DEFAULT_PLATFORM_SETTINGS,
+  DEFAULT_SCENE_BACKDROP_SETTINGS,
   DEFAULT_TRANSFORM_SETTINGS,
   DEFAULT_VIEWER_SETTINGS,
+  DEFAULT_WALL_SETTINGS,
   type CameraPreset,
   type CameraSettings,
   type EnvironmentPreset,
   type EnvironmentSettings,
+  type FloorSettings,
   type LightingSettings,
   type LoadedModelStats,
   type ModelTransformSettings,
   type OrientationProfile,
+  type PlatformSettings,
+  type SceneBackdropSettings,
   type SourceUnit,
   type StudioBackdrop,
   type ViewerSettings,
+  type WallSettings,
 } from '../types/model3d';
+
+export interface ModelWorldBoundsSnapshot {
+  width: number;
+  height: number;
+  depth: number;
+  centerX: number;
+  centerZ: number;
+}
 
 export interface FormaViewportHandle {
   captureCamera: () => CameraSettings;
@@ -61,6 +90,8 @@ export interface FormaViewportHandle {
   resetToInitialCamera: () => void;
   framePreset: (preset: CameraPreset, immediate?: boolean) => void;
   toggleFullscreen: () => void;
+  getModelWorldBounds: () => ModelWorldBoundsSnapshot | null;
+  getPlatformTopY: () => number;
 }
 
 interface FormaViewport3DProps {
@@ -81,8 +112,17 @@ interface FormaViewport3DProps {
   cameraSettings?: CameraSettings;
   lightingSettings?: LightingSettings;
   environmentSettings?: EnvironmentSettings;
+  floorSettings?: FloorSettings;
+  platformSettings?: PlatformSettings;
+  wallSettings?: WallSettings;
+  sceneBackdropSettings?: SceneBackdropSettings;
+  onFloorTextureError?: (message: string | null) => void;
+  onPlatformTextureError?: (message: string | null) => void;
+  onWallTextureError?: (message: string | null) => void;
+  onSceneBackdropError?: (message: string | null) => void;
   onCameraMove?: (cam: CameraSettings) => void;
   onGridToggle?: (visible: boolean) => void;
+  onModelBoundsChange?: (bounds: ModelWorldBoundsSnapshot | null) => void;
   isLoading: boolean;
   loadingLabel?: string;
   loadingPercent?: number;
@@ -152,8 +192,17 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
       cameraSettings,
       lightingSettings,
       environmentSettings,
+      floorSettings,
+      platformSettings,
+      wallSettings,
+      sceneBackdropSettings,
+      onFloorTextureError,
+      onPlatformTextureError,
+      onWallTextureError,
+      onSceneBackdropError,
       onCameraMove,
       onGridToggle,
+      onModelBoundsChange,
       isLoading,
       loadingLabel = 'Cargando modelo 3D...',
       loadingPercent = 0,
@@ -178,6 +227,8 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
     const [isFullscreen, setIsFullscreen] = useState(false);
 
     const activeTransform = transformSettings ?? DEFAULT_TRANSFORM_SETTINGS;
+    const activeTransformRef = useRef<ModelTransformSettings>(activeTransform);
+    activeTransformRef.current = activeTransform;
     const activeViewer = viewerSettings ?? {
       ...DEFAULT_VIEWER_SETTINGS,
       showGrid: internalShowGrid,
@@ -188,19 +239,60 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
       scaleFactor,
     };
     const activeLighting = lightingSettings ?? DEFAULT_LIGHTING_SETTINGS;
+    const activeLightingRef = useRef<LightingSettings>(activeLighting);
+    activeLightingRef.current = activeLighting;
     const activeEnvironment = environmentSettings ?? DEFAULT_ENVIRONMENT_SETTINGS;
+    const activeFloor = floorSettings ?? DEFAULT_FLOOR_SETTINGS;
+    const activePlatform: PlatformSettings = platformSettings ?? {
+      ...DEFAULT_PLATFORM_SETTINGS,
+      visible: mode !== 'studio' && Boolean(platformSettings),
+    };
+    const activeWall = wallSettings ?? DEFAULT_WALL_SETTINGS;
+    const activeSceneBackdrop = sceneBackdropSettings ?? DEFAULT_SCENE_BACKDROP_SETTINGS;
+
+    const activeFloorRef = useRef<FloorSettings>(activeFloor);
+    activeFloorRef.current = activeFloor;
+    const activePlatformRef = useRef<PlatformSettings>(activePlatform);
+    activePlatformRef.current = activePlatform;
+    const activeWallRef = useRef<WallSettings>(activeWall);
+    activeWallRef.current = activeWall;
+
+    const resolvedSceneImageUrl = (() => {
+      if (!activeSceneBackdrop.visible) return '';
+      if (activeSceneBackdrop.customImageUrl?.trim()) {
+        return activeSceneBackdrop.customImageUrl.trim();
+      }
+      if (activeSceneBackdrop.sceneId) {
+        return getPhotoSceneById(activeSceneBackdrop.sceneId)?.imagePath ?? '';
+      }
+      return '';
+    })();
+    const hasActivePhotoBackdrop = Boolean(activeSceneBackdrop.visible && resolvedSceneImageUrl);
+    const hasActivePhotoBackdropRef = useRef<boolean>(hasActivePhotoBackdrop);
+    hasActivePhotoBackdropRef.current = hasActivePhotoBackdrop;
+
+    const onFloorTextureErrorRef = useRef(onFloorTextureError);
+    onFloorTextureErrorRef.current = onFloorTextureError;
+    const onPlatformTextureErrorRef = useRef(onPlatformTextureError);
+    onPlatformTextureErrorRef.current = onPlatformTextureError;
+    const onWallTextureErrorRef = useRef(onWallTextureError);
+    onWallTextureErrorRef.current = onWallTextureError;
+    const onSceneBackdropErrorRef = useRef(onSceneBackdropError);
+    onSceneBackdropErrorRef.current = onSceneBackdropError;
     const activeCameraRef = useRef<CameraSettings | undefined>(cameraSettings);
     activeCameraRef.current = cameraSettings;
 
     const onCameraMoveRef = useRef(onCameraMove);
     onCameraMoveRef.current = onCameraMove;
+    const onModelBoundsChangeRef = useRef(onModelBoundsChange);
+    onModelBoundsChangeRef.current = onModelBoundsChange;
 
     const bgHex = viewerSettings
       ? resolveBackgroundHex(viewerSettings.backgroundPreset, viewerSettings.backgroundColor)
       : internalBackdrop === 'dark'
         ? '#11141a'
         : '#f1f3f6';
-    const isDarkBg = isHexColorDark(bgHex);
+    const isDarkBg = hasActivePhotoBackdrop ? false : isHexColorDark(bgHex);
 
     const effectiveShowGrid = viewerSettings ? viewerSettings.showGrid : internalShowGrid;
     const effectiveShadowsEnabled = viewerSettings
@@ -215,6 +307,26 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
       pivotGroup: THREE.Group;
       gridHelper: THREE.GridHelper;
       shadowPlane: THREE.Mesh;
+      floorMesh: THREE.Mesh;
+      floorMaterial: THREE.MeshStandardMaterial;
+      floorTexture: THREE.Texture | null;
+      floorTextureUrl: string;
+      floorRequestToken: number;
+      platformMesh: THREE.Mesh;
+      platformTopMat: THREE.MeshStandardMaterial;
+      platformSideMat: THREE.MeshStandardMaterial;
+      platformTexture: THREE.Texture | null;
+      platformSideTexture: THREE.Texture | null;
+      platformTextureUrl: string;
+      platformRequestToken: number;
+      platformGeometrySignature: string;
+      wallMesh: THREE.Mesh;
+      wallMaterial: THREE.MeshStandardMaterial;
+      wallBlurUniform: { value: number };
+      wallTexture: THREE.Texture | null;
+      wallTextureUrl: string;
+      wallRequestToken: number;
+      textureLoader: THREE.TextureLoader;
       keyLight: THREE.DirectionalLight;
       fillLight: THREE.DirectionalLight;
       hemiLight: THREE.HemisphereLight;
@@ -228,8 +340,14 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
       targetLookAt: THREE.Vector3;
       modelRadius: number;
       modelHeight: number;
+      modelLocalCenterY: number;
       modelCenter: THREE.Vector3;
+      modelWorldBounds: ModelWorldBoundsSnapshot | null;
       applyBackgroundHex: (hex: string) => void;
+      applyFloorSettings: (settings: FloorSettings, shadowsActive: boolean) => void;
+      applyPlatformSettings: (settings: PlatformSettings, shadowsActive: boolean) => void;
+      syncModelBaseWithPlatform: () => void;
+      applyWallSettings: (settings: WallSettings, shadowsActive: boolean) => void;
       applyEnvironmentPreset: (preset: EnvironmentPreset) => void;
       applyWireframe: (enabled: boolean) => void;
       framePreset: (preset: CameraPreset, immediate?: boolean) => void;
@@ -282,6 +400,13 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
           sceneRef.current?.framePreset(preset, immediate);
         },
         toggleFullscreen: handleToggleFullscreen,
+        getModelWorldBounds: () => sceneRef.current?.modelWorldBounds ?? null,
+        getPlatformTopY: () => {
+          const p = activePlatformRef.current;
+          if (!p.visible) return 0;
+          const unitMult = p.dimensionUnit === 'mm' ? 0.001 : p.dimensionUnit === 'cm' ? 0.01 : 1;
+          return p.elevation * unitMult + Math.max(0.005, p.thickness * unitMult);
+        },
       }),
       [],
     );
@@ -297,6 +422,7 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
 
       const renderer = new THREE.WebGLRenderer({
         antialias: !isSoftwareGl,
+        alpha: true,
         powerPreference: 'high-performance',
       });
       renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -312,8 +438,15 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
       container.appendChild(renderer.domElement);
 
       const scene = new THREE.Scene();
-      scene.background = new THREE.Color(bgHex);
-      scene.fog = new THREE.FogExp2(bgHex, 0.008);
+      if (hasActivePhotoBackdropRef.current) {
+        scene.background = null;
+        scene.fog = null;
+        renderer.setClearColor(0x000000, 0);
+      } else {
+        scene.background = new THREE.Color(bgHex);
+        scene.fog = new THREE.FogExp2(bgHex, 0.018);
+        renderer.setClearColor(new THREE.Color(bgHex), 1);
+      }
 
       const pmremGenerator = new THREE.PMREMGenerator(renderer);
       pmremGenerator.compileEquirectangularShader();
@@ -386,7 +519,29 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
       scene.add(fillLight);
       scene.add(fillLight.target);
 
-      // Ground shadow catcher + Grid
+      // Independent Physical Studio Floor Mesh at Y = 0 (never part of user model geometry)
+      const floorMaterial = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(activeFloorRef.current.color),
+        roughness: activeFloorRef.current.roughness,
+        metalness: activeFloorRef.current.metalness,
+        envMapIntensity: activeFloorRef.current.reflectivity,
+      });
+      const floorGeometry = new THREE.PlaneGeometry(1, 1, 1, 1);
+      const floorMesh = new THREE.Mesh(floorGeometry, floorMaterial);
+      floorMesh.name = 'FORMA_Studio_Floor';
+      floorMesh.rotation.x = -Math.PI / 2;
+      floorMesh.position.y = 0;
+      floorMesh.scale.set(28, 28, 1);
+      floorMesh.castShadow = false;
+      floorMesh.receiveShadow =
+        activeViewer.shadowsEnabled &&
+        activeLighting.keyEnabled &&
+        activeLighting.keyCastShadows &&
+        !isSoftwareGl;
+      floorMesh.visible = activeFloorRef.current.visible;
+      scene.add(floorMesh);
+
+      // Transparent shadow catcher (used only when physical floor is hidden)
       const shadowPlane = new THREE.Mesh(
         new THREE.PlaneGeometry(400, 400),
         new THREE.ShadowMaterial({ opacity: activeViewer.shadowIntensity }),
@@ -394,13 +549,117 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
       shadowPlane.rotation.x = -Math.PI / 2;
       shadowPlane.position.y = -0.001;
       shadowPlane.receiveShadow = true;
+      shadowPlane.visible = !activeFloorRef.current.visible && floorMesh.receiveShadow;
       scene.add(shadowPlane);
 
+      // Independent Configurable 3D Presentation Platform Mesh (extruded geometry + dual top/side materials)
+      const initPlatform = activePlatformRef.current;
+      const initPlatformDims = getPlatformSceneDimensions(initPlatform);
+      const buildPlatformGeomSignature = (s: PlatformSettings) =>
+        [
+          s.shape,
+          s.dimensionUnit,
+          s.width,
+          s.depth,
+          s.thickness,
+          s.edgeStyle,
+          s.cornerRadius,
+          s.organicLobes,
+          s.organicIrregularity,
+        ].join('|');
+
+      const platformTopMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(initPlatform.color || '#ffffff'),
+        roughness: initPlatform.roughness,
+        metalness: initPlatform.metalness,
+        envMapIntensity: initPlatform.reflectivity,
+      });
+      const platformSideMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(initPlatform.color || '#ffffff'),
+        roughness: Math.min(1, initPlatform.roughness + 0.08),
+        metalness: initPlatform.metalness,
+        envMapIntensity: initPlatform.reflectivity * 0.85,
+      });
+      const platformGeometry = buildPlatformGeometry(initPlatform);
+      const platformMesh = new THREE.Mesh(platformGeometry, [platformTopMat, platformSideMat]);
+      platformMesh.name = 'FORMA_Display_Platform';
+      platformMesh.position.set(
+        initPlatformDims.posXM,
+        Math.abs(initPlatformDims.elevationM) < 0.0001 ? 0.0005 : initPlatformDims.elevationM,
+        initPlatformDims.posZM,
+      );
+      platformMesh.rotation.y = THREE.MathUtils.degToRad(initPlatform.rotationDeg || 0);
+      platformMesh.visible = initPlatform.visible;
+      platformMesh.castShadow = initPlatform.visible && initPlatform.castShadow && floorMesh.receiveShadow;
+      platformMesh.receiveShadow = initPlatform.visible && initPlatform.receiveShadow && floorMesh.receiveShadow;
+      scene.add(platformMesh);
+
+      // Independent Vertical Studio Wall Mesh (FrontSide only so 360° back orbit never blocks model)
+      const wallBlurUniform = {
+        value: Math.max(0, Math.min(1, (activeWallRef.current.blur || 0) / 100)),
+      };
+      const wallMaterial = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(activeWallRef.current.color),
+        roughness: activeWallRef.current.roughness,
+        metalness: activeWallRef.current.metalness,
+        envMapIntensity: activeWallRef.current.reflectivity,
+        side: THREE.FrontSide,
+      });
+      wallMaterial.customProgramCacheKey = () => 'forma_wall_blur_v1';
+      wallMaterial.onBeforeCompile = (shader) => {
+        shader.uniforms.uWallBlur = wallBlurUniform;
+        shader.fragmentShader =
+          'uniform float uWallBlur;\n' +
+          shader.fragmentShader.replace(
+            '#include <map_fragment>',
+            `#ifdef USE_MAP
+              vec4 sampledDiffuseColor;
+              if ( uWallBlur > 0.005 ) {
+                float r = uWallBlur * 0.022;
+                vec4 c = texture2D( map, vMapUv ) * 0.20;
+                c += texture2D( map, vMapUv + vec2( r, 0.0 ) ) * 0.10;
+                c += texture2D( map, vMapUv + vec2( -r, 0.0 ) ) * 0.10;
+                c += texture2D( map, vMapUv + vec2( 0.0, r ) ) * 0.10;
+                c += texture2D( map, vMapUv + vec2( 0.0, -r ) ) * 0.10;
+                c += texture2D( map, vMapUv + vec2( r * 0.707, r * 0.707 ) ) * 0.10;
+                c += texture2D( map, vMapUv + vec2( -r * 0.707, r * 0.707 ) ) * 0.10;
+                c += texture2D( map, vMapUv + vec2( r * 0.707, -r * 0.707 ) ) * 0.10;
+                c += texture2D( map, vMapUv + vec2( -r * 0.707, -r * 0.707 ) ) * 0.10;
+                sampledDiffuseColor = c;
+              } else {
+                sampledDiffuseColor = texture2D( map, vMapUv );
+              }
+              diffuseColor *= sampledDiffuseColor;
+            #endif`,
+          );
+      };
+      const wallGeometry = new THREE.PlaneGeometry(1, 1, 1, 1);
+      const wallMesh = new THREE.Mesh(wallGeometry, wallMaterial);
+      wallMesh.name = 'FORMA_Studio_Wall';
+      wallMesh.scale.set(28, 13.5, 1);
+      wallMesh.position.set(0, 13.5 * 0.5, -4.8);
+      wallMesh.castShadow = false;
+      wallMesh.receiveShadow = floorMesh.receiveShadow && activeWallRef.current.visible;
+      wallMesh.visible = activeWallRef.current.visible;
+      scene.add(wallMesh);
+
       const gridHelper = new THREE.GridHelper(12, 24, 0x94a3b8, 0xdbe0e8);
-      gridHelper.position.y = 0;
-      (gridHelper.material as THREE.Material).transparent = true;
-      (gridHelper.material as THREE.Material).opacity = 0.55;
+      gridHelper.position.y = 0.003;
+      const gridMats = Array.isArray(gridHelper.material)
+        ? gridHelper.material
+        : [gridHelper.material];
+      gridMats.forEach((m) => {
+        m.transparent = true;
+        m.opacity = 0.52;
+        m.depthWrite = false;
+        m.polygonOffset = true;
+        m.polygonOffsetFactor = -1;
+        m.polygonOffsetUnits = -1;
+      });
       scene.add(gridHelper);
+
+      const textureLoader = new THREE.TextureLoader();
+      textureLoader.setCrossOrigin('anonymous');
 
       const pivotGroup = new THREE.Group();
       pivotGroup.name = 'FORMA_Model_Pivot';
@@ -666,10 +925,19 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
 
       const applyBackgroundHex = (hex: string) => {
         const bg = new THREE.Color(hex);
-        scene.background = bg;
-        scene.fog = new THREE.FogExp2(bg.getHex(), 0.008);
+        if (hasActivePhotoBackdropRef.current) {
+          scene.background = null;
+          scene.fog = null;
+          renderer.setClearColor(0x000000, 0);
+        } else {
+          scene.background = bg;
+          const radius = sceneRef.current ? Math.max(sceneRef.current.modelRadius, 0.5) : 1.5;
+          const fogDensity = Math.max(0.002, Math.min(0.032, 0.024 / (radius / 1.5)));
+          scene.fog = new THREE.FogExp2(bg.getHex(), fogDensity);
+          renderer.setClearColor(bg, 1);
+        }
 
-        const dark = isHexColorDark(hex);
+        const dark = hasActivePhotoBackdropRef.current ? false : isHexColorDark(hex);
         const gridColor = dark ? 0x475569 : 0x94a3b8;
         const mats = Array.isArray(gridHelper.material)
           ? gridHelper.material
@@ -678,6 +946,468 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
           (mats[0] as THREE.LineBasicMaterial).color.setHex(gridColor);
         }
         requestRender();
+      };
+
+      const applyFloorTextureUv = (tex: THREE.Texture, settings: FloorSettings) => {
+        const img = tex.image as { width?: number; height?: number } | undefined;
+        const uv = computeFloorUvTransform(
+          settings,
+          img?.width ?? 1024,
+          img?.height ?? 1024,
+        );
+        const wrap = uv.wrapMode === 'clamp' ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+        tex.wrapS = wrap;
+        tex.wrapT = wrap;
+        tex.repeat.set(uv.repeatX, uv.repeatY);
+        tex.offset.set(uv.offsetX, uv.offsetY);
+        tex.center.set(0.5, 0.5);
+        tex.rotation = uv.rotationRad;
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+        tex.needsUpdate = true;
+      };
+
+      const applyFloorSettings = (settings: FloorSettings, shadowsActive: boolean) => {
+        const api = sceneRef.current;
+        if (!api) return;
+
+        api.floorMesh.visible = settings.visible;
+        api.floorMesh.receiveShadow = shadowsActive && settings.visible;
+        api.shadowPlane.visible = shadowsActive && !settings.visible;
+
+        api.floorMaterial.roughness = Math.max(0, Math.min(1, settings.roughness));
+        api.floorMaterial.metalness = Math.max(0, Math.min(1, settings.metalness));
+        api.floorMaterial.envMapIntensity = Math.max(0, Math.min(2, settings.reflectivity));
+
+        if (!settings.visible || settings.mode === 'solid') {
+          onFloorTextureErrorRef.current?.(null);
+          api.floorMaterial.map = null;
+          api.floorMaterial.color.set(settings.color || '#e5e7eb');
+          api.floorMaterial.needsUpdate = true;
+          requestRender();
+          return;
+        }
+
+        let targetUrl = '';
+        let fallbackHex = settings.color || '#e5e7eb';
+
+        if (settings.mode === 'material') {
+          const matDef = getFloorMaterialById(settings.materialId);
+          if (matDef) {
+            targetUrl = matDef.texturePath;
+            fallbackHex = matDef.fallbackColor;
+          }
+        } else if (settings.mode === 'custom') {
+          targetUrl = (settings.customTextureUrl || '').trim();
+        }
+
+        if (!targetUrl) {
+          onFloorTextureErrorRef.current?.(null);
+          api.floorMaterial.map = null;
+          api.floorMaterial.color.set(fallbackHex);
+          api.floorMaterial.needsUpdate = true;
+          requestRender();
+          return;
+        }
+
+        // Fast path: reuse already loaded GPU texture when adjusting sliders/UVs
+        if (api.floorTexture && api.floorTextureUrl === targetUrl) {
+          onFloorTextureErrorRef.current?.(null);
+          applyFloorTextureUv(api.floorTexture, settings);
+          api.floorMaterial.map = api.floorTexture;
+          api.floorMaterial.color.setHex(0xffffff);
+          api.floorMaterial.needsUpdate = true;
+          requestRender();
+          return;
+        }
+
+        // Load new texture URL asynchronously without blocking interaction
+        const token = ++api.floorRequestToken;
+        if (!api.floorMaterial.map) {
+          api.floorMaterial.color.set(fallbackHex);
+        }
+
+        api.textureLoader.load(
+          targetUrl,
+          (loadedTex) => {
+            if (disposed || !sceneRef.current || sceneRef.current.floorRequestToken !== token) {
+              loadedTex.dispose();
+              return;
+            }
+            onFloorTextureErrorRef.current?.(null);
+            applyFloorTextureUv(loadedTex, activeFloorRef.current);
+
+            const prevTex = sceneRef.current.floorTexture;
+            sceneRef.current.floorTexture = loadedTex;
+            sceneRef.current.floorTextureUrl = targetUrl;
+
+            sceneRef.current.floorMaterial.map = loadedTex;
+            sceneRef.current.floorMaterial.color.setHex(0xffffff);
+            sceneRef.current.floorMaterial.needsUpdate = true;
+
+            if (prevTex && prevTex !== loadedTex) {
+              prevTex.dispose();
+            }
+            requestRender();
+          },
+          undefined,
+          () => {
+            if (disposed || !sceneRef.current || sceneRef.current.floorRequestToken !== token) {
+              return;
+            }
+            onFloorTextureErrorRef.current?.(
+              'No se pudo cargar la textura del piso en el visor WebGL. Verificá la imagen o los permisos CORS.',
+            );
+            sceneRef.current.floorMaterial.map = null;
+            sceneRef.current.floorMaterial.color.set(fallbackHex);
+            sceneRef.current.floorMaterial.needsUpdate = true;
+            requestRender();
+          },
+        );
+      };
+
+      const applyPlatformTextureUv = (
+        tex: THREE.Texture,
+        settings: PlatformSettings,
+        surface: 'top' | 'side',
+      ) => {
+        const img = tex.image as { width?: number; height?: number } | undefined;
+        const uv = computeFloorUvTransform(
+          {
+            textureScale: settings.textureScale,
+            repeatX: settings.repeatX,
+            repeatY: settings.repeatY,
+            rotationDeg: settings.textureRotationDeg,
+            textureFit: surface === 'side' && settings.textureFit === 'fit' ? 'repeat' : settings.textureFit,
+          },
+          img?.width ?? 1024,
+          img?.height ?? 1024,
+        );
+        const wrap = uv.wrapMode === 'clamp' ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+        tex.wrapS = wrap;
+        tex.wrapT = wrap;
+        tex.repeat.set(uv.repeatX, uv.repeatY);
+        tex.offset.set(uv.offsetX, uv.offsetY);
+        tex.center.set(0.5, 0.5);
+        tex.rotation = uv.rotationRad;
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+        tex.needsUpdate = true;
+      };
+
+      const syncModelBaseWithPlatform = () => {
+        const api = sceneRef.current;
+        if (!api) return;
+        const hasModel = api.pivotGroup.children.length > 0;
+        const dims = getPlatformSceneDimensions(activePlatformRef.current);
+        const targetPivotY =
+          hasModel && activeTransformRef.current.alignToBase ? dims.topSurfaceY : 0;
+        api.pivotGroup.position.set(0, targetPivotY, 0);
+        api.pivotGroup.updateMatrixWorld(true);
+
+        if (!hasModel) {
+          api.modelWorldBounds = null;
+          onModelBoundsChangeRef.current?.(null);
+          return;
+        }
+
+        _box.setFromObject(api.pivotGroup);
+        _box.getSize(_size);
+        _box.getCenter(_center);
+
+        api.modelCenter.set(_center.x, targetPivotY + api.modelLocalCenterY, _center.z);
+        api.modelWorldBounds = {
+          width: _size.x,
+          height: _size.y,
+          depth: _size.z,
+          centerX: _center.x,
+          centerZ: _center.z,
+        };
+        onModelBoundsChangeRef.current?.(api.modelWorldBounds);
+
+        const d = Math.max(api.modelRadius * 1.45, 2);
+        const lightDist = d * 2.8;
+        const keyPos = computeSphericalLightPosition(
+          api.modelCenter,
+          activeLightingRef.current.keyAzimuth,
+          activeLightingRef.current.keyElevation,
+          lightDist,
+        );
+        api.keyLight.target.position.copy(api.modelCenter);
+        api.keyLight.target.updateMatrixWorld();
+        api.keyLight.position.set(keyPos.x, keyPos.y, keyPos.z);
+
+        const fillPos = computeFillLightPosition(
+          api.modelCenter,
+          activeLightingRef.current.keyAzimuth,
+          activeLightingRef.current.keyElevation,
+          lightDist,
+        );
+        api.fillLight.target.position.copy(api.modelCenter);
+        api.fillLight.target.updateMatrixWorld();
+        api.fillLight.position.set(fillPos.x, fillPos.y, fillPos.z);
+      };
+
+      const applyPlatformSettings = (settings: PlatformSettings, shadowsActive: boolean) => {
+        const api = sceneRef.current;
+        if (!api) return;
+
+        const dims = getPlatformSceneDimensions(settings);
+        const nextSig = buildPlatformGeomSignature(settings);
+        if (api.platformGeometrySignature !== nextSig) {
+          const nextGeom = buildPlatformGeometry(settings);
+          api.platformMesh.geometry.dispose();
+          api.platformMesh.geometry = nextGeom;
+          api.platformGeometrySignature = nextSig;
+        }
+
+        api.platformMesh.visible = settings.visible;
+        api.platformMesh.position.set(
+          dims.posXM,
+          Math.abs(dims.elevationM) < 0.0001 ? 0.0005 : dims.elevationM,
+          dims.posZM,
+        );
+        api.platformMesh.rotation.y = THREE.MathUtils.degToRad(settings.rotationDeg || 0);
+        api.platformMesh.castShadow = settings.visible && settings.castShadow && shadowsActive;
+        api.platformMesh.receiveShadow = settings.visible && settings.receiveShadow && shadowsActive;
+
+        const r = Math.max(0, Math.min(1, settings.roughness));
+        const m = Math.max(0, Math.min(1, settings.metalness));
+        const env = Math.max(0, Math.min(2, settings.reflectivity));
+        api.platformTopMat.roughness = r;
+        api.platformTopMat.metalness = m;
+        api.platformTopMat.envMapIntensity = env;
+        api.platformSideMat.roughness = Math.min(1, r + 0.08);
+        api.platformSideMat.metalness = m;
+        api.platformSideMat.envMapIntensity = env * 0.85;
+
+        syncModelBaseWithPlatform();
+
+        if (!settings.visible || settings.mode === 'solid') {
+          onPlatformTextureErrorRef.current?.(null);
+          api.platformTopMat.map = null;
+          api.platformSideMat.map = null;
+          const solidHex = settings.color || '#ffffff';
+          api.platformTopMat.color.set(solidHex);
+          api.platformSideMat.color.set(solidHex).offsetHSL(0, 0, -0.04);
+          api.platformTopMat.needsUpdate = true;
+          api.platformSideMat.needsUpdate = true;
+          requestRender();
+          return;
+        }
+
+        let targetUrl = '';
+        let fallbackHex = settings.color || '#ffffff';
+
+        if (settings.mode === 'material') {
+          const matDef = getFloorMaterialById(settings.materialId);
+          if (matDef) {
+            targetUrl = matDef.texturePath;
+            fallbackHex = matDef.fallbackColor;
+          }
+        } else if (settings.mode === 'custom') {
+          targetUrl = (settings.customTextureUrl || '').trim();
+        }
+
+        if (!targetUrl) {
+          onPlatformTextureErrorRef.current?.(null);
+          api.platformTopMat.map = null;
+          api.platformSideMat.map = null;
+          api.platformTopMat.color.set(fallbackHex);
+          api.platformSideMat.color.set(fallbackHex).offsetHSL(0, 0, -0.04);
+          api.platformTopMat.needsUpdate = true;
+          api.platformSideMat.needsUpdate = true;
+          requestRender();
+          return;
+        }
+
+        if (api.platformTexture && api.platformSideTexture && api.platformTextureUrl === targetUrl) {
+          onPlatformTextureErrorRef.current?.(null);
+          applyPlatformTextureUv(api.platformTexture, settings, 'top');
+          applyPlatformTextureUv(api.platformSideTexture, settings, 'side');
+          api.platformTopMat.map = api.platformTexture;
+          api.platformSideMat.map = api.platformSideTexture;
+          api.platformTopMat.color.setHex(0xffffff);
+          api.platformSideMat.color.setHex(0xf1f5f9);
+          api.platformTopMat.needsUpdate = true;
+          api.platformSideMat.needsUpdate = true;
+          requestRender();
+          return;
+        }
+
+        const token = ++api.platformRequestToken;
+        if (!api.platformTopMat.map) {
+          api.platformTopMat.color.set(fallbackHex);
+          api.platformSideMat.color.set(fallbackHex).offsetHSL(0, 0, -0.04);
+        }
+
+        api.textureLoader.load(
+          targetUrl,
+          (loadedTex) => {
+            if (disposed || !sceneRef.current || sceneRef.current.platformRequestToken !== token) {
+              loadedTex.dispose();
+              return;
+            }
+            onPlatformTextureErrorRef.current?.(null);
+            const sideClone = loadedTex.clone();
+            applyPlatformTextureUv(loadedTex, activePlatformRef.current, 'top');
+            applyPlatformTextureUv(sideClone, activePlatformRef.current, 'side');
+
+            const prevTop = sceneRef.current.platformTexture;
+            const prevSide = sceneRef.current.platformSideTexture;
+            sceneRef.current.platformTexture = loadedTex;
+            sceneRef.current.platformSideTexture = sideClone;
+            sceneRef.current.platformTextureUrl = targetUrl;
+
+            sceneRef.current.platformTopMat.map = loadedTex;
+            sceneRef.current.platformSideMat.map = sideClone;
+            sceneRef.current.platformTopMat.color.setHex(0xffffff);
+            sceneRef.current.platformSideMat.color.setHex(0xf1f5f9);
+            sceneRef.current.platformTopMat.needsUpdate = true;
+            sceneRef.current.platformSideMat.needsUpdate = true;
+
+            if (prevTop && prevTop !== loadedTex) prevTop.dispose();
+            if (prevSide && prevSide !== sideClone) prevSide.dispose();
+            requestRender();
+          },
+          undefined,
+          () => {
+            if (disposed || !sceneRef.current || sceneRef.current.platformRequestToken !== token) {
+              return;
+            }
+            onPlatformTextureErrorRef.current?.(
+              'No se pudo cargar la textura de la plataforma en el visor WebGL.',
+            );
+            sceneRef.current.platformTopMat.map = null;
+            sceneRef.current.platformSideMat.map = null;
+            sceneRef.current.platformTopMat.color.set(fallbackHex);
+            sceneRef.current.platformSideMat.color.set(fallbackHex).offsetHSL(0, 0, -0.04);
+            sceneRef.current.platformTopMat.needsUpdate = true;
+            sceneRef.current.platformSideMat.needsUpdate = true;
+            requestRender();
+          },
+        );
+      };
+
+      const applyWallTextureUv = (tex: THREE.Texture, settings: WallSettings) => {
+        const img = tex.image as { width?: number; height?: number } | undefined;
+        const api = sceneRef.current;
+        const wallAspect = api
+          ? Math.max(0.25, api.wallMesh.scale.x / Math.max(api.wallMesh.scale.y, 0.1))
+          : 28 / 13.5;
+        const uv = computeSurfaceUvTransform(
+          settings,
+          img?.width ?? 1024,
+          img?.height ?? 1024,
+          wallAspect,
+        );
+        const wrap = uv.wrapMode === 'clamp' ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+        tex.wrapS = wrap;
+        tex.wrapT = wrap;
+        tex.repeat.set(uv.repeatX, uv.repeatY);
+        tex.offset.set(uv.offsetX, uv.offsetY);
+        tex.center.set(0.5, 0.5);
+        tex.rotation = uv.rotationRad;
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+        tex.needsUpdate = true;
+      };
+
+      const applyWallSettings = (settings: WallSettings, shadowsActive: boolean) => {
+        const api = sceneRef.current;
+        if (!api) return;
+
+        api.wallMesh.visible = settings.visible;
+        api.wallMesh.receiveShadow = shadowsActive && settings.visible;
+
+        api.wallMaterial.roughness = Math.max(0, Math.min(1, settings.roughness));
+        api.wallMaterial.metalness = Math.max(0, Math.min(1, settings.metalness));
+        api.wallMaterial.envMapIntensity = Math.max(0, Math.min(2, settings.reflectivity));
+        api.wallBlurUniform.value = Math.max(0, Math.min(1, (settings.blur || 0) / 100));
+
+        if (!settings.visible || settings.mode === 'solid') {
+          onWallTextureErrorRef.current?.(null);
+          api.wallMaterial.map = null;
+          api.wallMaterial.color.set(settings.color || '#faf6f0');
+          api.wallMaterial.needsUpdate = true;
+          requestRender();
+          return;
+        }
+
+        let targetUrl = '';
+        let fallbackHex = settings.color || '#faf6f0';
+
+        if (settings.mode === 'material') {
+          const matDef = getWallMaterialById(settings.materialId);
+          if (matDef) {
+            targetUrl = matDef.texturePath;
+            fallbackHex = matDef.fallbackColor;
+          }
+        } else if (settings.mode === 'custom') {
+          targetUrl = (settings.customTextureUrl || '').trim();
+        }
+
+        if (!targetUrl) {
+          onWallTextureErrorRef.current?.(null);
+          api.wallMaterial.map = null;
+          api.wallMaterial.color.set(fallbackHex);
+          api.wallMaterial.needsUpdate = true;
+          requestRender();
+          return;
+        }
+
+        if (api.wallTexture && api.wallTextureUrl === targetUrl) {
+          onWallTextureErrorRef.current?.(null);
+          applyWallTextureUv(api.wallTexture, settings);
+          api.wallMaterial.map = api.wallTexture;
+          api.wallMaterial.color.setHex(0xffffff);
+          api.wallMaterial.needsUpdate = true;
+          requestRender();
+          return;
+        }
+
+        const token = ++api.wallRequestToken;
+        if (!api.wallMaterial.map) {
+          api.wallMaterial.color.set(fallbackHex);
+        }
+
+        api.textureLoader.load(
+          targetUrl,
+          (loadedTex) => {
+            if (disposed || !sceneRef.current || sceneRef.current.wallRequestToken !== token) {
+              loadedTex.dispose();
+              return;
+            }
+            onWallTextureErrorRef.current?.(null);
+            applyWallTextureUv(loadedTex, activeWallRef.current);
+
+            const prevTex = sceneRef.current.wallTexture;
+            sceneRef.current.wallTexture = loadedTex;
+            sceneRef.current.wallTextureUrl = targetUrl;
+
+            sceneRef.current.wallMaterial.map = loadedTex;
+            sceneRef.current.wallMaterial.color.setHex(0xffffff);
+            sceneRef.current.wallMaterial.needsUpdate = true;
+
+            if (prevTex && prevTex !== loadedTex) {
+              prevTex.dispose();
+            }
+            requestRender();
+          },
+          undefined,
+          () => {
+            if (disposed || !sceneRef.current || sceneRef.current.wallRequestToken !== token) {
+              return;
+            }
+            onWallTextureErrorRef.current?.(
+              'No se pudo cargar la textura de la pared en el visor WebGL. Verificá la imagen o los permisos CORS.',
+            );
+            sceneRef.current.wallMaterial.map = null;
+            sceneRef.current.wallMaterial.color.set(fallbackHex);
+            sceneRef.current.wallMaterial.needsUpdate = true;
+            requestRender();
+          },
+        );
       };
 
       const applyEnvironmentPreset = (preset: EnvironmentPreset) => {
@@ -717,6 +1447,26 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
         pivotGroup,
         gridHelper,
         shadowPlane,
+        floorMesh,
+        floorMaterial,
+        floorTexture: null,
+        floorTextureUrl: '',
+        floorRequestToken: 0,
+        platformMesh,
+        platformTopMat,
+        platformSideMat,
+        platformTexture: null,
+        platformSideTexture: null,
+        platformTextureUrl: '',
+        platformRequestToken: 0,
+        platformGeometrySignature: buildPlatformGeomSignature(initPlatform),
+        wallMesh,
+        wallMaterial,
+        wallBlurUniform,
+        wallTexture: null,
+        wallTextureUrl: '',
+        wallRequestToken: 0,
+        textureLoader,
         keyLight,
         fillLight,
         hemiLight,
@@ -730,14 +1480,29 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
         targetLookAt,
         modelRadius: 1.5,
         modelHeight: 1.2,
+        modelLocalCenterY: 0.6,
         modelCenter: new THREE.Vector3(0, 0.6, 0),
+        modelWorldBounds: null,
         applyBackgroundHex,
+        applyFloorSettings,
+        applyPlatformSettings,
+        syncModelBaseWithPlatform,
+        applyWallSettings,
         applyEnvironmentPreset,
         applyWireframe,
         framePreset,
         applyCameraState,
         captureCameraState,
       };
+
+      const initShadowsActive =
+        activeViewer.shadowsEnabled &&
+        activeLighting.keyEnabled &&
+        activeLighting.keyCastShadows &&
+        !isSoftwareGl;
+      applyFloorSettings(activeFloorRef.current, initShadowsActive);
+      applyPlatformSettings(activePlatformRef.current, initShadowsActive);
+      applyWallSettings(activeWallRef.current, initShadowsActive);
 
       const onResize = () => {
         if (!container) return;
@@ -777,12 +1542,26 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
         renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
         renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
 
+        sceneRef.current?.floorTexture?.dispose();
+        floorMesh.geometry.dispose();
+        floorMaterial.dispose();
+        sceneRef.current?.platformTexture?.dispose();
+        sceneRef.current?.platformSideTexture?.dispose();
+        platformMesh.geometry.dispose();
+        platformTopMat.dispose();
+        platformSideMat.dispose();
+        sceneRef.current?.wallTexture?.dispose();
+        wallMesh.geometry.dispose();
+        wallMaterial.dispose();
         sceneRef.current?.envTexture?.dispose();
         pmremGenerator.dispose();
         shadowPlane.geometry.dispose();
         (shadowPlane.material as THREE.Material).dispose();
         gridHelper.geometry.dispose();
-        (gridHelper.material as THREE.Material).dispose();
+        const gMats = Array.isArray(gridHelper.material)
+          ? gridHelper.material
+          : [gridHelper.material];
+        gMats.forEach((m) => m.dispose());
         renderer.dispose();
         if (renderer.domElement.parentNode === container) {
           container.removeChild(renderer.domElement);
@@ -810,9 +1589,13 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
       }
 
       if (!modelObject) {
+        api.pivotGroup.position.set(0, 0, 0);
         api.modelRadius = 1.5;
         api.modelHeight = 1.2;
+        api.modelLocalCenterY = 0.6;
         api.modelCenter.set(0, 0.6, 0);
+        api.modelWorldBounds = null;
+        onModelBoundsChangeRef.current?.(null);
         api.framePreset('iso', true);
         return;
       }
@@ -852,10 +1635,16 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
       modelObject.position.set(posX, posY, posZ);
       modelObject.updateMatrixWorld(true);
 
-      // 4. Final world bounds
+      // 4. Local bounds inside pivotGroup (base at local y = 0), then align pivotGroup atop active platform
       _box.setFromObject(modelObject);
       _box.getSize(_size);
       _box.getCenter(_center);
+
+      const radius = Math.max(_size.length() * 0.5, 0.2);
+      api.modelRadius = radius;
+      api.modelHeight = Math.max(_size.y, 0.2);
+      api.modelLocalCenterY = _center.y;
+      api.modelCenter.copy(_center);
 
       api.pivotGroup.add(modelObject);
       api.applyWireframe(wireframe);
@@ -874,10 +1663,7 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
         }
       });
 
-      const radius = Math.max(_size.length() * 0.5, 0.2);
-      api.modelRadius = radius;
-      api.modelHeight = Math.max(_size.y, 0.2);
-      api.modelCenter.copy(_center);
+      api.syncModelBaseWithPlatform();
 
       // Update directional light frustum and positions cleanly
       const d = Math.max(radius * 1.45, 2);
@@ -914,6 +1700,25 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
         Math.min(200, Math.pow(10, Math.floor(Math.log10(Math.max(radius, 0.5))))),
       );
       api.gridHelper.scale.setScalar(gridScale);
+      api.gridHelper.position.y = Math.max(0.002, radius * 0.0015);
+
+      // Scale independent studio floor & vertical rear wall harmoniously around model
+      const floorSize = Math.max(radius * 18, 28);
+      api.floorMesh.scale.set(floorSize, floorSize, 1);
+      api.floorMesh.receiveShadow = shadowsActive && activeFloorRef.current.visible;
+      api.shadowPlane.visible = shadowsActive && !activeFloorRef.current.visible;
+
+      const wallWidth = floorSize;
+      const wallHeight = Math.max(radius * 8.5, 13.5);
+      const wallDistance = Math.max(radius * 3.4, 4.6);
+      api.wallMesh.scale.set(wallWidth, wallHeight, 1);
+      api.wallMesh.position.set(0, wallHeight * 0.5, -wallDistance);
+      api.wallMesh.receiveShadow = shadowsActive && activeWallRef.current.visible;
+      if (api.wallTexture && activeWallRef.current.visible && activeWallRef.current.mode !== 'solid') {
+        api.applyWallSettings(activeWallRef.current, shadowsActive);
+      }
+
+      api.applyBackgroundHex(bgHex);
 
       if (animations.length > 0 && !api.isSoftwareGl) {
         const mixer = new THREE.AnimationMixer(modelObject);
@@ -984,7 +1789,13 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
         !api.isSoftwareGl;
       api.renderer.shadowMap.enabled = effectiveShadowsEnabled && !api.isSoftwareGl;
       api.keyLight.castShadow = shadowsActive;
-      api.shadowPlane.visible = shadowsActive;
+      api.floorMesh.receiveShadow = shadowsActive && activeFloorRef.current.visible;
+      api.platformMesh.castShadow =
+        shadowsActive && activePlatformRef.current.visible && activePlatformRef.current.castShadow;
+      api.platformMesh.receiveShadow =
+        shadowsActive && activePlatformRef.current.visible && activePlatformRef.current.receiveShadow;
+      api.wallMesh.receiveShadow = shadowsActive && activeWallRef.current.visible;
+      api.shadowPlane.visible = shadowsActive && !activeFloorRef.current.visible;
       api.pivotGroup.traverse((child) => {
         const mesh = child as THREE.Mesh;
         if (mesh.isMesh) {
@@ -1006,6 +1817,116 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
       activeLighting.fillColor,
       effectiveShadowsEnabled,
     ]);
+
+    // Real-time Environment Studio Floor updates (color, material preset, custom texture, UV, PBR)
+    useEffect(() => {
+      const api = sceneRef.current;
+      if (!api) return;
+      const shadowsActive =
+        effectiveShadowsEnabled &&
+        activeLighting.keyEnabled &&
+        activeLighting.keyCastShadows &&
+        !api.isSoftwareGl;
+      api.applyFloorSettings(activeFloor, shadowsActive);
+    }, [
+      activeFloor.mode,
+      activeFloor.visible,
+      activeFloor.color,
+      activeFloor.materialId,
+      activeFloor.customTextureUrl,
+      activeFloor.textureScale,
+      activeFloor.repeatX,
+      activeFloor.repeatY,
+      activeFloor.rotationDeg,
+      activeFloor.textureFit,
+      activeFloor.roughness,
+      activeFloor.metalness,
+      activeFloor.reflectivity,
+      effectiveShadowsEnabled,
+      activeLighting.keyEnabled,
+      activeLighting.keyCastShadows,
+    ]);
+
+    // Real-time Configurable 3D Presentation Platform updates (geometry, dimensions, position, UV, materiality)
+    useEffect(() => {
+      const api = sceneRef.current;
+      if (!api) return;
+      const shadowsActive =
+        effectiveShadowsEnabled &&
+        activeLighting.keyEnabled &&
+        activeLighting.keyCastShadows &&
+        !api.isSoftwareGl;
+      api.applyPlatformSettings(activePlatform, shadowsActive);
+    }, [
+      activePlatform.visible,
+      activePlatform.shape,
+      activePlatform.dimensionUnit,
+      activePlatform.width,
+      activePlatform.depth,
+      activePlatform.thickness,
+      activePlatform.edgeStyle,
+      activePlatform.cornerRadius,
+      activePlatform.organicLobes,
+      activePlatform.organicIrregularity,
+      activePlatform.elevation,
+      activePlatform.posX,
+      activePlatform.posZ,
+      activePlatform.rotationDeg,
+      activePlatform.mode,
+      activePlatform.color,
+      activePlatform.materialId,
+      activePlatform.customTextureUrl,
+      activePlatform.textureScale,
+      activePlatform.repeatX,
+      activePlatform.repeatY,
+      activePlatform.textureRotationDeg,
+      activePlatform.textureFit,
+      activePlatform.roughness,
+      activePlatform.metalness,
+      activePlatform.reflectivity,
+      activePlatform.receiveShadow,
+      activePlatform.castShadow,
+      effectiveShadowsEnabled,
+      activeLighting.keyEnabled,
+      activeLighting.keyCastShadows,
+    ]);
+
+    // Real-time Environment Studio Wall updates (color, material preset, custom texture, UV, PBR, selective shader blur)
+    useEffect(() => {
+      const api = sceneRef.current;
+      if (!api) return;
+      const shadowsActive =
+        effectiveShadowsEnabled &&
+        activeLighting.keyEnabled &&
+        activeLighting.keyCastShadows &&
+        !api.isSoftwareGl;
+      api.applyWallSettings(activeWall, shadowsActive);
+    }, [
+      activeWall.mode,
+      activeWall.visible,
+      activeWall.color,
+      activeWall.materialId,
+      activeWall.customTextureUrl,
+      activeWall.textureScale,
+      activeWall.repeatX,
+      activeWall.repeatY,
+      activeWall.rotationDeg,
+      activeWall.textureFit,
+      activeWall.roughness,
+      activeWall.metalness,
+      activeWall.reflectivity,
+      activeWall.blur,
+      effectiveShadowsEnabled,
+      activeLighting.keyEnabled,
+      activeLighting.keyCastShadows,
+    ]);
+
+    // Sync transparent WebGL background when photographic scene backdrop toggles on/off
+    useEffect(() => {
+      const api = sceneRef.current;
+      if (!api) return;
+      api.applyBackgroundHex(bgHex);
+    }, [hasActivePhotoBackdrop, resolvedSceneImageUrl, bgHex]);
 
     // Environment reflections (preset + intensity + rotation) & exposure/shadows
     useEffect(() => {
@@ -1171,8 +2092,50 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
 
     return (
       <div ref={rootRef} className="relative w-full h-full overflow-hidden select-none">
-        {/* Isolated WebGL canvas mount */}
-        <div ref={mountRef} className="w-full h-full" />
+        {/* Independent Behind-Canvas Photographic Scene Backdrop Layer (blur applies ONLY here) */}
+        {hasActivePhotoBackdrop && resolvedSceneImageUrl && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-0 overflow-hidden"
+            style={{ backgroundColor: bgHex }}
+          >
+            <img
+              src={resolvedSceneImageUrl}
+              alt={activeSceneBackdrop.customImageName || 'Escenario fotográfico'}
+              referrerPolicy="no-referrer"
+              onLoad={() => onSceneBackdropErrorRef.current?.(null)}
+              onError={() =>
+                onSceneBackdropErrorRef.current?.(
+                  'No se pudo cargar la imagen del escenario fotográfico.',
+                )
+              }
+              className={
+                activeSceneBackdrop.imageFit === 'contain'
+                  ? 'h-full w-full object-contain'
+                  : activeSceneBackdrop.imageFit === 'cover'
+                    ? 'h-full w-full object-cover'
+                    : 'h-full w-full object-contain'
+              }
+              style={{
+                transform: `translate(${activeSceneBackdrop.posX * 0.5}%, ${activeSceneBackdrop.posY * 0.5}%) scale(${
+                  activeSceneBackdrop.backgroundBlur > 0 &&
+                  activeSceneBackdrop.imageFit === 'cover'
+                    ? activeSceneBackdrop.zoom * (1 + activeSceneBackdrop.backgroundBlur * 0.0012)
+                    : activeSceneBackdrop.zoom
+                })`,
+                filter:
+                  activeSceneBackdrop.backgroundBlur > 0
+                    ? `blur(${(activeSceneBackdrop.backgroundBlur * 0.28).toFixed(1)}px)`
+                    : 'none',
+                transformOrigin: 'center center',
+                willChange: 'transform, filter',
+              }}
+            />
+          </div>
+        )}
+
+        {/* Isolated WebGL canvas mount strictly above scene backdrop */}
+        <div ref={mountRef} className="relative z-10 w-full h-full" />
 
         {/* Top-Left Minimal Model Info Readout (Studio/Editor only — hidden in visitor presentation mode) */}
         {!hideTopInfo && mode !== 'visitor' && modelObject && stats && (

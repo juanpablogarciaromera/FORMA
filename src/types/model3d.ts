@@ -137,6 +137,252 @@ export const DEFAULT_ENVIRONMENT_SETTINGS: EnvironmentSettings = {
   rotationDeg: 0,
 };
 
+export type FloorMode = 'solid' | 'material' | 'custom';
+
+export type FloorTextureFit = 'repeat' | 'fit' | 'stretch';
+
+export type FloorMaterialCategory =
+  | 'Ceramic'
+  | 'Wood'
+  | 'Concrete'
+  | 'Stone'
+  | 'Marble'
+  | 'Outdoor'
+  | 'Other';
+
+export interface FloorSettings {
+  mode: FloorMode;
+  visible: boolean;
+  color: string;
+  materialId: string;
+  customTextureUrl: string;
+  customTextureStoragePath: string;
+  customTextureName: string;
+  textureScale: number;
+  repeatX: number;
+  repeatY: number;
+  rotationDeg: number;
+  textureFit: FloorTextureFit;
+  roughness: number;
+  metalness: number;
+  reflectivity: number;
+}
+
+export const DEFAULT_FLOOR_SETTINGS: FloorSettings = {
+  mode: 'solid',
+  visible: true,
+  color: '#e5e7eb',
+  materialId: 'ceramica_blanca',
+  customTextureUrl: '',
+  customTextureStoragePath: '',
+  customTextureName: '',
+  textureScale: 1,
+  repeatX: 6,
+  repeatY: 6,
+  rotationDeg: 0,
+  textureFit: 'repeat',
+  roughness: 0.65,
+  metalness: 0,
+  reflectivity: 0.45,
+};
+
+export type WallMode = 'solid' | 'material' | 'custom';
+
+export type WallMaterialCategory = 'Neutral' | 'Ceramic' | 'Industrial' | 'Wood';
+
+export interface WallSettings {
+  mode: WallMode;
+  visible: boolean;
+  color: string;
+  materialId: string;
+  customTextureUrl: string;
+  customTextureStoragePath: string;
+  customTextureName: string;
+  textureScale: number;
+  repeatX: number;
+  repeatY: number;
+  rotationDeg: number;
+  textureFit: FloorTextureFit;
+  roughness: number;
+  metalness: number;
+  reflectivity: number;
+  blur: number;
+}
+
+export const DEFAULT_WALL_SETTINGS: WallSettings = {
+  mode: 'solid',
+  visible: false,
+  color: '#faf6f0',
+  materialId: 'pared_hormigon_arq',
+  customTextureUrl: '',
+  customTextureStoragePath: '',
+  customTextureName: '',
+  textureScale: 1,
+  repeatX: 6,
+  repeatY: 6,
+  rotationDeg: 0,
+  textureFit: 'repeat',
+  roughness: 0.78,
+  metalness: 0,
+  reflectivity: 0.28,
+  blur: 0,
+};
+
+export type SceneCategory = 'All' | 'Interiores' | 'Exteriores' | 'Industriales';
+
+export type SceneImageFit = 'cover' | 'contain' | 'manual';
+
+export interface SceneBackdropSettings {
+  visible: boolean;
+  sceneId: string;
+  category: Exclude<SceneCategory, 'All'>;
+  customImageUrl: string;
+  customImageStoragePath: string;
+  customImageName: string;
+  imageFit: SceneImageFit;
+  posX: number;
+  posY: number;
+  zoom: number;
+  backgroundBlur: number;
+}
+
+export const DEFAULT_SCENE_BACKDROP_SETTINGS: SceneBackdropSettings = {
+  visible: false,
+  sceneId: '',
+  category: 'Interiores',
+  customImageUrl: '',
+  customImageStoragePath: '',
+  customImageName: '',
+  imageFit: 'cover',
+  posX: 0,
+  posY: 0,
+  zoom: 1,
+  backgroundBlur: 0,
+};
+
+export type EnvironmentSurfaceTarget = 'floor' | 'wall' | 'scene' | 'platform';
+
+export type PlatformShapeType =
+  | 'circle'
+  | 'ellipse'
+  | 'square'
+  | 'rectangle'
+  | 'rounded_rectangle'
+  | 'triangle'
+  | 'organic';
+
+export type PlatformMode = FloorMode;
+
+export type PlatformEdgeStyle = 'sharp' | 'smooth' | 'bevel';
+
+export type PlatformDimensionUnit = 'mm' | 'cm' | 'm';
+
+export interface PlatformSettings {
+  visible: boolean;
+  shape: PlatformShapeType;
+  dimensionUnit: PlatformDimensionUnit;
+  width: number;
+  depth: number;
+  thickness: number;
+  lockAspectRatio: boolean;
+  edgeStyle: PlatformEdgeStyle;
+  cornerRadius: number;
+  organicLobes: number;
+  organicIrregularity: number;
+  elevation: number;
+  posX: number;
+  posZ: number;
+  rotationDeg: number;
+  mode: FloorMode;
+  color: string;
+  materialId: string;
+  customTextureUrl: string;
+  customTextureStoragePath: string;
+  customTextureName: string;
+  textureScale: number;
+  repeatX: number;
+  repeatY: number;
+  textureRotationDeg: number;
+  textureFit: FloorTextureFit;
+  roughness: number;
+  metalness: number;
+  reflectivity: number;
+  receiveShadow: boolean;
+  castShadow: boolean;
+}
+
+export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
+  visible: true,
+  shape: 'circle',
+  dimensionUnit: 'm',
+  width: 3.2,
+  depth: 3.2,
+  thickness: 0.08,
+  lockAspectRatio: true,
+  edgeStyle: 'bevel',
+  cornerRadius: 0.24,
+  organicLobes: 5,
+  organicIrregularity: 0.16,
+  elevation: 0,
+  posX: 0,
+  posZ: 0,
+  rotationDeg: 0,
+  mode: 'solid',
+  color: '#eae7e1',
+  materialId: 'terrazo_beige',
+  customTextureUrl: '',
+  customTextureStoragePath: '',
+  customTextureName: '',
+  textureScale: 1,
+  repeatX: 3,
+  repeatY: 3,
+  textureRotationDeg: 0,
+  textureFit: 'repeat',
+  roughness: 0.58,
+  metalness: 0,
+  reflectivity: 0.48,
+  receiveShadow: true,
+  castShadow: true,
+};
+
+export interface PersonalGalleryImage {
+  id: string;
+  projectId: string;
+  ownerId: string;
+  fileName: string;
+  storagePath: string;
+  downloadUrl: string;
+  mimeType: string;
+  sizeBytes: number;
+  width: number;
+  height: number;
+  usages: EnvironmentSurfaceTarget[];
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface EnvironmentCombinationPreset {
+  id: string;
+  projectId?: string;
+  ownerId?: string;
+  name: string;
+  description?: string;
+  isBuiltin?: boolean;
+  floorSettings: FloorSettings;
+  wallSettings: WallSettings;
+  sceneBackdropSettings: SceneBackdropSettings;
+  platformSettings?: PlatformSettings;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface EnvironmentStudioConfig {
+  floor: FloorSettings;
+  wall: WallSettings;
+  sceneBackdrop: SceneBackdropSettings;
+  platform?: PlatformSettings;
+}
+
 export type PublicationStatus = 'draft' | 'published' | 'pending_changes' | 'publish_error';
 
 export type FolderIconId =
@@ -287,6 +533,10 @@ export interface SavedProject {
   cameraSettings?: CameraSettings;
   lightingSettings?: LightingSettings;
   environmentSettings?: EnvironmentSettings;
+  floorSettings?: FloorSettings;
+  wallSettings?: WallSettings;
+  sceneBackdropSettings?: SceneBackdropSettings;
+  platformSettings?: PlatformSettings;
 }
 
 export interface PublishedProject {
@@ -327,6 +577,10 @@ export interface PublishedProject {
   cameraSettings: CameraSettings;
   lightingSettings: LightingSettings;
   environmentSettings: EnvironmentSettings;
+  floorSettings?: FloorSettings;
+  wallSettings?: WallSettings;
+  sceneBackdropSettings?: SceneBackdropSettings;
+  platformSettings?: PlatformSettings;
   publishedVersion: number;
   publishedAt?: unknown;
   updatedAt?: unknown;

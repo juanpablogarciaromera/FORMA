@@ -34,16 +34,20 @@ import {
   DEFAULT_TRANSFORM_SETTINGS,
   type CameraSettings,
   type EnvironmentSettings,
+  type FloorSettings,
   type LightingSettings,
   type LoadedModelStats,
   type LoadProgress,
   type ModelBundle,
   type ModelFormat,
   type ModelTransformSettings,
+  type PlatformSettings,
   type SavedProject,
+  type SceneBackdropSettings,
   type SourceUnit,
   type ValidationResult,
   type ViewerSettings,
+  type WallSettings,
 } from './types/model3d';
 
 const EASE_OUT_EXPO = [0.16, 1, 0.3, 1] as const;
@@ -264,6 +268,10 @@ function FormaStudioApp() {
       cameraSettings: CameraSettings;
       lightingSettings: LightingSettings;
       environmentSettings: EnvironmentSettings;
+      floorSettings: FloorSettings;
+      platformSettings?: PlatformSettings;
+      wallSettings?: WallSettings;
+      sceneBackdropSettings?: SceneBackdropSettings;
     }): Promise<SavedProject> => {
       if (!pendingBundle || !stats) {
         throw new Error('Cargá primero un modelo 3D antes de crear el proyecto.');
@@ -294,6 +302,10 @@ function FormaStudioApp() {
         cameraSettings: overrides.cameraSettings,
         lightingSettings: overrides.lightingSettings,
         environmentSettings: overrides.environmentSettings,
+        floorSettings: overrides.floorSettings,
+        platformSettings: overrides.platformSettings,
+        wallSettings: overrides.wallSettings,
+        sceneBackdropSettings: overrides.sceneBackdropSettings,
       });
       setActiveProjectId(saved.id);
       setActiveProject(saved);

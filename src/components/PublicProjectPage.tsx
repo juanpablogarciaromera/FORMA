@@ -10,20 +10,28 @@ import type { AppRoute } from '../lib/router';
 import {
   DEFAULT_CAMERA_SETTINGS,
   DEFAULT_ENVIRONMENT_SETTINGS,
+  DEFAULT_FLOOR_SETTINGS,
   DEFAULT_LIGHTING_SETTINGS,
+  DEFAULT_PLATFORM_SETTINGS,
+  DEFAULT_SCENE_BACKDROP_SETTINGS,
   DEFAULT_TRANSFORM_SETTINGS,
   DEFAULT_VIEWER_SETTINGS,
+  DEFAULT_WALL_SETTINGS,
   type CameraSettings,
   type EnvironmentSettings,
+  type FloorSettings,
   type FolderItem,
   type LightingSettings,
   type LoadedModelStats,
   type LoadProgress,
   type ModelFormat,
   type ModelTransformSettings,
+  type PlatformSettings,
   type ProjectFolder,
+  type SceneBackdropSettings,
   type SourceUnit,
   type ViewerSettings,
+  type WallSettings,
 } from '../types/model3d';
 import AtmosphericBackground from './AtmosphericBackground';
 import VisitorGalleryShell from './VisitorGalleryShell';
@@ -50,6 +58,10 @@ interface ResolvedVisitorData {
   cameraSettings: CameraSettings;
   lightingSettings: LightingSettings;
   environmentSettings: EnvironmentSettings;
+  floorSettings: FloorSettings;
+  platformSettings: PlatformSettings;
+  wallSettings: WallSettings;
+  sceneBackdropSettings: SceneBackdropSettings;
   folders: ProjectFolder[];
   items: FolderItem[];
 }
@@ -120,6 +132,14 @@ export default function PublicProjectPage({
             cameraSettings: published.cameraSettings ?? DEFAULT_CAMERA_SETTINGS,
             lightingSettings: published.lightingSettings ?? DEFAULT_LIGHTING_SETTINGS,
             environmentSettings: published.environmentSettings ?? DEFAULT_ENVIRONMENT_SETTINGS,
+            floorSettings: published.floorSettings ?? DEFAULT_FLOOR_SETTINGS,
+            platformSettings: published.platformSettings ?? {
+              ...DEFAULT_PLATFORM_SETTINGS,
+              visible: false,
+            },
+            wallSettings: published.wallSettings ?? DEFAULT_WALL_SETTINGS,
+            sceneBackdropSettings:
+              published.sceneBackdropSettings ?? DEFAULT_SCENE_BACKDROP_SETTINGS,
             folders,
             items,
           });
@@ -173,6 +193,14 @@ export default function PublicProjectPage({
             cameraSettings: project.cameraSettings ?? DEFAULT_CAMERA_SETTINGS,
             lightingSettings: project.lightingSettings ?? DEFAULT_LIGHTING_SETTINGS,
             environmentSettings: project.environmentSettings ?? DEFAULT_ENVIRONMENT_SETTINGS,
+            floorSettings: project.floorSettings ?? DEFAULT_FLOOR_SETTINGS,
+            platformSettings: project.platformSettings ?? {
+              ...DEFAULT_PLATFORM_SETTINGS,
+              visible: false,
+            },
+            wallSettings: project.wallSettings ?? DEFAULT_WALL_SETTINGS,
+            sceneBackdropSettings:
+              project.sceneBackdropSettings ?? DEFAULT_SCENE_BACKDROP_SETTINGS,
             folders: [],
             items: [],
           });
@@ -293,6 +321,14 @@ export default function PublicProjectPage({
         cameraSettings={resolved?.cameraSettings ?? DEFAULT_CAMERA_SETTINGS}
         lightingSettings={resolved?.lightingSettings ?? DEFAULT_LIGHTING_SETTINGS}
         environmentSettings={resolved?.environmentSettings ?? DEFAULT_ENVIRONMENT_SETTINGS}
+        floorSettings={resolved?.floorSettings ?? DEFAULT_FLOOR_SETTINGS}
+        platformSettings={
+          resolved?.platformSettings ?? { ...DEFAULT_PLATFORM_SETTINGS, visible: false }
+        }
+        wallSettings={resolved?.wallSettings ?? DEFAULT_WALL_SETTINGS}
+        sceneBackdropSettings={
+          resolved?.sceneBackdropSettings ?? DEFAULT_SCENE_BACKDROP_SETTINGS
+        }
         folders={resolved?.folders ?? []}
         items={resolved?.items ?? []}
         isLoading={isLoading}

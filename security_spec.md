@@ -7,7 +7,9 @@
 4. All folder & item writes enforce the Master Gate (`get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid`) and item creation validates parent folder existence via `exists(...)`.
 5. No binary 3D models, PDFs, or images are stored inside Firestore; only Storage paths and download URLs (`<= 2048` chars) are persisted.
 6. `cameraSettings.position` and `cameraSettings.target` are strictly 3-element numeric lists (`size() == 3`, all numeric).
-7. `ownerId`, `id`, `projectId`, `shareId`, `shareUsername`, `storagePrefix`, and `createdAt` are immutable once created. Timestamps must equal `request.time`.
+7. `floorSettings`, `wallSettings`, `platformSettings`, and `sceneBackdropSettings` validate `mode`/`shape`/`edgeStyle`/`dimensionUnit`/`imageFit`/`category`, hex color (`#RRGGBB`), bounded UV/material/geometry/blur/zoom scalars, and non-binary texture Storage URLs (`<= 2048` chars).
+8. `/projects/{projectId}/galleryImages` and `/projects/{projectId}/presets` are strictly private to the authenticated owner (`ownerId == request.auth.uid` and Master Gate verified). `usages` array is guarded to max 4 valid elements (`'floor' | 'wall' | 'scene' | 'platform'`). Visitors on `/p/:shareId` NEVER query `/galleryImages`.
+9. `ownerId`, `id`, `projectId`, `shareId`, `shareUsername`, `storagePrefix`, and `createdAt` are immutable once created. Timestamps must equal `request.time`.
 
 ## 2. Dirty Dozen Adversarial Payloads
 1. Unauthenticated create on `/projects/p1` -> PERMISSION_DENIED.
@@ -22,3 +24,7 @@
 10. Draft leakage: unauthenticated visitor reading `/projects/v2_proj_with_shareId` -> PERMISSION_DENIED.
 11. Unscoped blanket list leak: listing `/projects` or `/publishedProjects` without `ownerId == request.auth.uid` -> PERMISSION_DENIED.
 12. Cross-user publish hijack: creating `/publishedProjects/share_abc` pointing to `projectId` owned by another user -> PERMISSION_DENIED.
+13. FloorSettings invalid mode or unbounded roughness rejection -> PERMISSION_DENIED.
+14. Gallery image `usages` array injection (`['admin', 'floor', 'wall', 'scene']`) or unauthenticated read on `/projects/p1/galleryImages` -> PERMISSION_DENIED.
+15. WallSettings blur out of bounds (`blur: 999`) or SceneBackdrop invalid `imageFit` -> PERMISSION_DENIED.
+16. PlatformSettings invalid `shape` or unbounded `thickness` rejection -> PERMISSION_DENIED.
