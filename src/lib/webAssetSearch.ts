@@ -1,3 +1,5 @@
+import { verifyRasterImageMagicBytes } from './floorMaterials';
+
 export type WebAssetSearchKind = 'all' | 'textures' | 'backgrounds';
 
 export interface WebAssetSearchResult {
@@ -68,11 +70,15 @@ const MIME_TO_EXT: Record<string, string> = {
   'image/webp': 'webp',
 };
 
+export function getWebAssetProxyUrl(imageUrl: string): string {
+  return `/api/image-proxy?url=${encodeURIComponent(imageUrl)}`;
+}
+
 export async function fetchWebAssetAsFile(item: WebAssetSearchResult): Promise<File> {
-  const proxyUrl = `/api/image-proxy?url=${encodeURIComponent(item.imageUrl)}`;
+  const proxyUrl = getWebAssetProxyUrl(item.imageUrl);
   const res = await fetch(proxyUrl);
   if (!res.ok) {
-    let message = 'No se pudo descargar la imagen seleccionada.';
+    let message = 'No se pudo descargar la imagen seleccionada desde el servidor web.';
     try {
       const errJson = (await res.json()) as { error?: string };
       if (errJson.error) message = errJson.error;
@@ -83,8 +89,11 @@ export async function fetchWebAssetAsFile(item: WebAssetSearchResult): Promise<F
   }
 
   const blob = await res.blob();
-  const mime = (blob.type || 'image/jpeg').split(';')[0].trim().toLowerCase();
-  const ext = MIME_TO_EXT[mime] || 'jpg';
+  if (!blob || blob.size === 0) {
+    throw new Error('La imagen seleccionada devolvió un archivo vacío. Elegí otra textura.');
+  }
+  const detectedMime = await verifyRasterImageMagicBytes(blob, item.title || 'web_asset');
+  const ext = MIME_TO_EXT[detectedMime] || 'jpg';
   const baseSlug = item.title
     .toLowerCase()
     .normalize('NFD')
@@ -93,5 +102,5 @@ export async function fetchWebAssetAsFile(item: WebAssetSearchResult): Promise<F
     .replace(/^_+|_+$/g, '')
     .slice(0, 48);
   const fileName = `${baseSlug || 'web_asset'}_${item.source.toLowerCase().replace(/\s+/g, '')}.${ext}`;
-  return new File([blob], fileName, { type: MIME_TO_EXT[mime] ? mime : 'image/jpeg' });
+  return new File([blob], fileName, { type: detectedMime });
 }

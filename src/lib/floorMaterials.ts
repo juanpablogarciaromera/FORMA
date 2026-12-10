@@ -234,16 +234,61 @@ export function computeFloorUvTransform(
 
 export const ACCEPTED_CUSTOM_FLOOR_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp'] as const;
 
+export const MAX_CUSTOM_IMAGE_BYTES = 25 * 1024 * 1024;
+
 export function validateCustomFloorImageFile(file: File): string | null {
+  if (!file || file.size <= 0) {
+    return `El archivo "${file?.name || 'imagen'}" está vacío (0 bytes). Elegí una imagen PNG, JPG o WEBP válida.`;
+  }
   const lower = file.name.toLowerCase();
   const validExt = ACCEPTED_CUSTOM_FLOOR_EXTENSIONS.some((ext) => lower.endsWith(ext));
   const validMime = /^image\/(png|jpeg|jpg|webp)$/i.test(file.type || '');
   if (!validExt && !validMime) {
     return `Formato de imagen no compatible ("${file.name}"). Usá PNG, JPG, JPEG o WEBP.`;
   }
-  const maxBytes = 25 * 1024 * 1024;
-  if (file.size > maxBytes) {
-    return 'La imagen del piso supera el límite de 25 MB.';
+  if (file.size > MAX_CUSTOM_IMAGE_BYTES) {
+    return 'La imagen supera el límite de 25 MB.';
   }
   return null;
+}
+
+export async function verifyRasterImageMagicBytes(
+  file: Blob,
+  fileName = 'imagen',
+): Promise<'image/png' | 'image/jpeg' | 'image/webp'> {
+  if (!file || file.size <= 0) {
+    throw new Error(`El archivo "${fileName}" está vacío (0 bytes).`);
+  }
+  const headerSlice = file.slice(0, 16);
+  const bytes = new Uint8Array(await headerSlice.arrayBuffer());
+  if (bytes.length < 4) {
+    throw new Error(`El archivo "${fileName}" está dañado o incompleto.`);
+  }
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return 'image/png';
+  }
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // WEBP: RIFF....WEBP
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+
+  throw new Error(
+    `El archivo "${fileName}" no es una imagen PNG, JPG o WEBP válida o se encuentra corrupto.`,
+  );
 }

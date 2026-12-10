@@ -1,5 +1,11 @@
-import { useCallback, useRef, type PointerEvent } from 'react';
-import { RotateCcw, Sparkles, Sun, SunDim } from 'lucide-react';
+import { useCallback, useRef, useState, type PointerEvent } from 'react';
+import {
+  RotateCcw,
+  SlidersHorizontal,
+  Sparkles,
+  Sun,
+  SunDim,
+} from 'lucide-react';
 import {
   DEFAULT_ENVIRONMENT_SETTINGS,
   DEFAULT_LIGHTING_SETTINGS,
@@ -8,6 +14,7 @@ import {
   type LightingSettings,
   type ViewerSettings,
 } from '../types/model3d';
+import { AdvancedAccordion, InfoTooltip } from './ui/InspectorPrimitives';
 
 interface EditorLightingPanelProps {
   lightingSettings: LightingSettings;
@@ -18,16 +25,40 @@ interface EditorLightingPanelProps {
   onViewerChange: (next: ViewerSettings) => void;
 }
 
+type ActiveLightBlock = 'key' | 'fill' | 'ambient';
+
 const LIGHT_TEMPERATURE_PRESETS = [
   { label: 'Cálida', hex: '#ffedd5' },
   { label: 'Estudio', hex: '#ffffff' },
   { label: 'Fría', hex: '#dbeafe' },
 ] as const;
 
-const ENVIRONMENT_PRESETS: Array<{ id: EnvironmentPreset; label: string; desc: string }> = [
-  { id: 'studio_soft', label: 'STUDIO SOFT', desc: 'Difusión suave balanceada' },
-  { id: 'studio_contrast', label: 'STUDIO CONTRAST', desc: 'Reflejos marcados de galería' },
-  { id: 'studio_neutral', label: 'STUDIO NEUTRAL', desc: 'Iluminación técnica uniforme' },
+const FILL_TINT_PRESETS = [
+  { label: 'Neutro', hex: '#ffffff' },
+  { label: 'Cielo', hex: '#dbeafe' },
+  { label: 'Marfil', hex: '#fef3c7' },
+] as const;
+
+const ENVIRONMENT_PRESETS: Array<{
+  id: EnvironmentPreset;
+  label: string;
+  previewGradient: string;
+}> = [
+  {
+    id: 'studio_soft',
+    label: 'Estudio suave',
+    previewGradient: 'linear-gradient(135deg, #ffffff 0%, #e2e8f0 100%)',
+  },
+  {
+    id: 'studio_contrast',
+    label: 'Contraste galería',
+    previewGradient: 'linear-gradient(135deg, #f8fafc 0%, #334155 100%)',
+  },
+  {
+    id: 'studio_neutral',
+    label: 'Técnico neutro',
+    previewGradient: 'linear-gradient(135deg, #f1f5f9 0%, #cbd5e1 100%)',
+  },
 ];
 
 export default function EditorLightingPanel({
@@ -38,6 +69,7 @@ export default function EditorLightingPanel({
   onEnvironmentChange,
   onViewerChange,
 }: EditorLightingPanelProps) {
+  const [activeBlock, setActiveBlock] = useState<ActiveLightBlock>('key');
   const dialRef = useRef<SVGSVGElement | null>(null);
   const draggingRef = useRef(false);
 
@@ -53,11 +85,9 @@ export default function EditorLightingPanel({
       const dx = clientX - cx;
       const dy = clientY - cy;
 
-      // Azimuth: 0° bottom (+Z front), 90° right (+X), 180° top (-Z back), 270° left (-X)
       let azDeg = Math.round((Math.atan2(dx, dy) * 180) / Math.PI);
       if (azDeg < 0) azDeg += 360;
 
-      // Distance from center controls elevation: center = 90° overhead, outer rim = 5° horizon
       const dist = Math.min(maxR, Math.hypot(dx, dy));
       const ratio = dist / maxR;
       const elDeg = Math.round(Math.max(5, Math.min(90, 90 - ratio * 85)));
@@ -87,23 +117,110 @@ export default function EditorLightingPanel({
     e.currentTarget.releasePointerCapture(e.pointerId);
   };
 
-  // Compute dial handle coordinates for SVG 160x160 (center 80,80, radius 64)
   const azRad = (lightingSettings.keyAzimuth * Math.PI) / 180;
   const elRatio = (90 - lightingSettings.keyElevation) / 85;
-  const handleR = Math.max(0, Math.min(1, elRatio)) * 62;
-  const handleX = 80 + Math.sin(azRad) * handleR;
-  const handleY = 80 + Math.cos(azRad) * handleR;
+  const handleR = Math.max(0, Math.min(1, elRatio)) * 52;
+  const handleX = 68 + Math.sin(azRad) * handleR;
+  const handleY = 68 + Math.cos(azRad) * handleR;
+
+  const lightBlocks: Array<{
+    id: ActiveLightBlock;
+    label: string;
+    isOn: boolean;
+    onToggle?: () => void;
+    icon: typeof Sun;
+  }> = [
+    {
+      id: 'key',
+      label: 'Principal',
+      isOn: lightingSettings.keyEnabled,
+      onToggle: () =>
+        onLightingChange({ ...lightingSettings, keyEnabled: !lightingSettings.keyEnabled }),
+      icon: Sun,
+    },
+    {
+      id: 'fill',
+      label: 'Relleno',
+      isOn: lightingSettings.fillEnabled,
+      onToggle: () =>
+        onLightingChange({ ...lightingSettings, fillEnabled: !lightingSettings.fillEnabled }),
+      icon: SunDim,
+    },
+    {
+      id: 'ambient',
+      label: 'Ambiental',
+      isOn: environmentSettings.intensity > 0,
+      icon: Sparkles,
+    },
+  ];
 
   return (
-    <div className="space-y-6 text-xs text-slate-800">
-      {/* 1. Key Light + Interactive Circular Azimuth/Elevation Dial */}
-      <section className="space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 font-display text-sm font-semibold text-slate-950">
-            <Sun className="h-4 w-4 text-violet-600" />
-            <span>Luz principal (Key Light)</span>
-          </div>
-          <div className="flex items-center gap-2">
+    <div className="space-y-4 text-xs text-slate-800">
+      {/* Header Row */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-slate-500">
+            Fuentes de luz
+          </h3>
+          <InfoTooltip
+            text="Seleccioná una fuente para editar su intensidad, dirección y color."
+            align="left"
+          />
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            onLightingChange(DEFAULT_LIGHTING_SETTINGS);
+            onEnvironmentChange(DEFAULT_ENVIRONMENT_SETTINGS);
+          }}
+          className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-950 cursor-pointer"
+          title="Restablecer iluminación"
+        >
+          <RotateCcw className="h-3 w-3" />
+          Restablecer
+        </button>
+      </div>
+
+      {/* Visual Selectable Light Blocks */}
+      <div className="grid grid-cols-3 gap-1.5">
+        {lightBlocks.map((block) => {
+          const Icon = block.icon;
+          const active = activeBlock === block.id;
+          return (
+            <button
+              key={block.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => setActiveBlock(block.id)}
+              className={`flex flex-col items-center gap-1 rounded-xl border p-2 transition-all duration-150 cursor-pointer ${
+                active
+                  ? 'border-violet-600 bg-violet-50/75 text-violet-950 ring-1 ring-violet-600'
+                  : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              <Icon className={`h-4 w-4 ${active ? 'text-violet-600' : 'text-slate-500'}`} />
+              <span className="text-[11px] font-medium truncate w-full text-center">
+                {block.label}
+              </span>
+              <span
+                className={`rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase ${
+                  block.isOn
+                    ? 'bg-emerald-50 text-emerald-700'
+                    : 'bg-slate-100 text-slate-400'
+                }`}
+              >
+                {block.isOn ? 'ON' : 'OFF'}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* ACTIVE BLOCK 1: LUZ PRINCIPAL */}
+      {activeBlock === 'key' && (
+        <section className="space-y-3 border-t border-slate-200/80 pt-3 forma-reveal">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-900">Luz principal</span>
             <button
               type="button"
               onClick={() =>
@@ -112,7 +229,7 @@ export default function EditorLightingPanel({
                   keyEnabled: !lightingSettings.keyEnabled,
                 })
               }
-              className={`px-2 py-0.5 rounded text-[11px] font-medium border cursor-pointer ${
+              className={`rounded-md border px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
                 lightingSettings.keyEnabled
                   ? 'border-violet-600 bg-violet-600 text-white'
                   : 'border-slate-300 bg-white text-slate-600'
@@ -120,145 +237,74 @@ export default function EditorLightingPanel({
             >
               {lightingSettings.keyEnabled ? 'Activa' : 'Apagada'}
             </button>
-            <button
-              type="button"
-              onClick={() => onLightingChange(DEFAULT_LIGHTING_SETTINGS)}
-              className="p-1 text-slate-500 hover:text-slate-950 rounded hover:bg-slate-100 cursor-pointer"
-              title="Restablecer iluminación"
+          </div>
+
+          {/* Interactive 360° Direction Dial */}
+          <div className="rounded-xl border border-slate-200 bg-[#FAF9F6] p-3 flex flex-col items-center gap-2">
+            <div className="flex w-full items-center justify-between text-[11px] text-slate-500">
+              <span>Dirección 360°</span>
+              <span className="font-mono-tabular text-slate-700">
+                {lightingSettings.keyAzimuth}° · El {lightingSettings.keyElevation}°
+              </span>
+            </div>
+
+            <svg
+              ref={dialRef}
+              width="136"
+              height="136"
+              viewBox="0 0 136 136"
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              className="touch-none select-none cursor-crosshair"
+              role="slider"
+              aria-label="Dirección de la luz principal"
+              aria-valuetext={`Azimut ${lightingSettings.keyAzimuth} grados, elevación ${lightingSettings.keyElevation} grados`}
             >
-              <RotateCcw className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
-
-        {/* Circular Light Direction Control */}
-        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 flex flex-col items-center gap-2.5">
-          <div className="flex w-full items-center justify-between text-[11px] text-slate-500">
-            <span>Control direccional 360°</span>
-            <span className="font-mono-tabular text-slate-800">
-              Az {lightingSettings.keyAzimuth}° · El {lightingSettings.keyElevation}°
-            </span>
-          </div>
-
-          <svg
-            ref={dialRef}
-            width="160"
-            height="160"
-            viewBox="0 0 160 160"
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            className="touch-none select-none cursor-crosshair"
-            role="slider"
-            aria-label="Dirección de la luz principal"
-            aria-valuetext={`Azimut ${lightingSettings.keyAzimuth} grados, elevación ${lightingSettings.keyElevation} grados`}
-          >
-            <circle cx="80" cy="80" r="66" fill="#ffffff" stroke="#e2e8f0" strokeWidth="1.5" />
-            <circle
-              cx="80"
-              cy="80"
-              r="42"
-              fill="none"
-              stroke="#e2e8f0"
-              strokeDasharray="3 3"
-              strokeWidth="1"
-            />
-            <circle
-              cx="80"
-              cy="80"
-              r="20"
-              fill="none"
-              stroke="#ede9fe"
-              strokeWidth="1"
-            />
-            <line x1="80" y1="14" x2="80" y2="146" stroke="#f1f5f9" strokeWidth="1" />
-            <line x1="14" y1="80" x2="146" y2="80" stroke="#f1f5f9" strokeWidth="1" />
-
-            {/* Cardinal orientation hints */}
-            <text x="80" y="10" textAnchor="middle" fontSize="8" fill="#94a3b8">
-              ATRÁS
-            </text>
-            <text x="80" y="157" textAnchor="middle" fontSize="8" fill="#64748b">
-              FRENTE
-            </text>
-
-            {/* Light vector ray */}
-            <line
-              x1="80"
-              y1="80"
-              x2={handleX}
-              y2={handleY}
-              stroke="#7c3aed"
-              strokeWidth="2"
-              strokeOpacity={lightingSettings.keyEnabled ? 0.7 : 0.25}
-            />
-
-            {/* Center 3D object marker */}
-            <circle cx="80" cy="80" r="5" fill="#0f172a" />
-
-            {/* Draggable light source handle */}
-            <circle
-              cx={handleX}
-              cy={handleY}
-              r="9"
-              fill={lightingSettings.keyColor}
-              stroke="#6d28d9"
-              strokeWidth="2.5"
-            />
-          </svg>
-
-          {/* Precision Azimuth & Elevation Sliders */}
-          <div className="w-full space-y-2 pt-1">
-            <div className="flex items-center gap-2">
-              <span className="w-16 text-[11px] text-slate-600">Azimut</span>
-              <input
-                type="range"
-                min={0}
-                max={360}
-                step={1}
-                value={lightingSettings.keyAzimuth}
-                onChange={(e) =>
-                  onLightingChange({
-                    ...lightingSettings,
-                    keyAzimuth: parseInt(e.target.value, 10),
-                  })
-                }
-                className="flex-1 accent-violet-600 cursor-pointer"
+              <circle cx="68" cy="68" r="56" fill="#ffffff" stroke="#e2e8f0" strokeWidth="1.5" />
+              <circle
+                cx="68"
+                cy="68"
+                r="36"
+                fill="none"
+                stroke="#e2e8f0"
+                strokeDasharray="3 3"
+                strokeWidth="1"
               />
-              <span className="w-9 text-right font-mono-tabular text-[11px]">
-                {lightingSettings.keyAzimuth}°
+              <line x1="68" y1="12" x2="68" y2="124" stroke="#f1f5f9" strokeWidth="1" />
+              <line x1="12" y1="68" x2="124" y2="68" stroke="#f1f5f9" strokeWidth="1" />
+              <line
+                x1="68"
+                y1="68"
+                x2={handleX}
+                y2={handleY}
+                stroke="#7c3aed"
+                strokeWidth="2"
+                strokeOpacity={lightingSettings.keyEnabled ? 0.75 : 0.25}
+              />
+              <circle cx="68" cy="68" r="4.5" fill="#0f172a" />
+              <circle
+                cx={handleX}
+                cy={handleY}
+                r="8"
+                fill={lightingSettings.keyColor}
+                stroke="#6d28d9"
+                strokeWidth="2.5"
+              />
+            </svg>
+          </div>
+
+          {/* Intensity */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-700">Intensidad</span>
+              <span className="font-mono-tabular text-[11px] font-semibold text-slate-700">
+                {lightingSettings.keyIntensity.toFixed(2)}
               </span>
             </div>
-
-            <div className="flex items-center gap-2">
-              <span className="w-16 text-[11px] text-slate-600">Elevación</span>
-              <input
-                type="range"
-                min={0}
-                max={90}
-                step={1}
-                value={lightingSettings.keyElevation}
-                onChange={(e) =>
-                  onLightingChange({
-                    ...lightingSettings,
-                    keyElevation: parseInt(e.target.value, 10),
-                  })
-                }
-                className="flex-1 accent-violet-600 cursor-pointer"
-              />
-              <span className="w-9 text-right font-mono-tabular text-[11px]">
-                {lightingSettings.keyElevation}°
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Key Light Intensity, Color & Shadow Toggle */}
-        <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5">
-          <div className="flex items-center gap-2">
-            <span className="w-16 text-[11px] text-slate-600">Intensidad</span>
             <input
               type="range"
+              aria-label="Intensidad luz principal"
               min={0}
               max={5}
               step={0.05}
@@ -269,25 +315,23 @@ export default function EditorLightingPanel({
                   keyIntensity: parseFloat(e.target.value),
                 })
               }
-              className="flex-1 accent-violet-600 cursor-pointer"
+              className="w-full accent-violet-600 cursor-pointer"
             />
-            <span className="w-9 text-right font-mono-tabular text-[11px] font-semibold">
-              {lightingSettings.keyIntensity.toFixed(2)}
-            </span>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] text-slate-600">Color de luz</span>
-            <div className="flex items-center gap-1.5">
+          {/* Temperature / Color */}
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-700">Temperatura</span>
+            <div className="flex items-center gap-1">
               {LIGHT_TEMPERATURE_PRESETS.map((p) => (
                 <button
                   key={p.hex}
                   type="button"
                   onClick={() => onLightingChange({ ...lightingSettings, keyColor: p.hex })}
-                  className={`px-2 py-0.5 rounded border text-[10px] font-medium cursor-pointer ${
+                  className={`rounded-md border px-2 py-1 text-[10px] font-medium cursor-pointer ${
                     lightingSettings.keyColor.toLowerCase() === p.hex
                       ? 'border-violet-600 bg-violet-50 text-violet-900'
-                      : 'border-slate-200 bg-white text-slate-600'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                   }`}
                 >
                   {p.label}
@@ -295,16 +339,19 @@ export default function EditorLightingPanel({
               ))}
               <input
                 type="color"
+                aria-label="Color luz principal"
                 value={lightingSettings.keyColor}
                 onChange={(e) =>
                   onLightingChange({ ...lightingSettings, keyColor: e.target.value })
                 }
-                className="h-5 w-6 cursor-pointer rounded border border-slate-200 p-0"
+                className="h-6 w-6 cursor-pointer rounded border border-slate-200 p-0"
               />
             </div>
           </div>
 
-          <label className="inline-flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer pt-0.5">
+          {/* Shadows Switch */}
+          <label className="flex items-center justify-between rounded-xl border border-slate-200 bg-[#FAF9F6] px-3 py-2 cursor-pointer">
+            <span className="text-[11px] font-medium text-slate-800">Proyectar sombras</span>
             <input
               type="checkbox"
               checked={lightingSettings.keyCastShadows}
@@ -313,41 +360,43 @@ export default function EditorLightingPanel({
               }
               className="accent-violet-600 rounded"
             />
-            Proyectar sombras desde la luz principal
           </label>
-        </div>
-      </section>
+        </section>
+      )}
 
-      {/* 2. Fill Light */}
-      <section className="space-y-2.5 border-t border-slate-200 pt-5">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 font-display text-sm font-semibold text-slate-950">
-            <SunDim className="h-4 w-4 text-slate-600" />
-            <span>Luz de relleno (Fill Light)</span>
+      {/* ACTIVE BLOCK 2: LUZ DE RELLENO */}
+      {activeBlock === 'fill' && (
+        <section className="space-y-3 border-t border-slate-200/80 pt-3 forma-reveal">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-900">Luz de relleno</span>
+            <button
+              type="button"
+              onClick={() =>
+                onLightingChange({
+                  ...lightingSettings,
+                  fillEnabled: !lightingSettings.fillEnabled,
+                })
+              }
+              className={`rounded-md border px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
+                lightingSettings.fillEnabled
+                  ? 'border-violet-600 bg-violet-600 text-white'
+                  : 'border-slate-300 bg-white text-slate-600'
+              }`}
+            >
+              {lightingSettings.fillEnabled ? 'Activa' : 'Apagada'}
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() =>
-              onLightingChange({
-                ...lightingSettings,
-                fillEnabled: !lightingSettings.fillEnabled,
-              })
-            }
-            className={`px-2 py-0.5 rounded text-[11px] font-medium border cursor-pointer ${
-              lightingSettings.fillEnabled
-                ? 'border-slate-900 bg-slate-900 text-white'
-                : 'border-slate-300 bg-white text-slate-600'
-            }`}
-          >
-            {lightingSettings.fillEnabled ? 'Activa' : 'Apagada'}
-          </button>
-        </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5">
-          <div className="flex items-center gap-2">
-            <span className="w-16 text-[11px] text-slate-600">Intensidad</span>
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-700">Intensidad</span>
+              <span className="font-mono-tabular text-[11px] font-semibold text-slate-700">
+                {lightingSettings.fillIntensity.toFixed(2)}
+              </span>
+            </div>
             <input
               type="range"
+              aria-label="Intensidad luz de relleno"
               min={0}
               max={3}
               step={0.05}
@@ -358,67 +407,93 @@ export default function EditorLightingPanel({
                   fillIntensity: parseFloat(e.target.value),
                 })
               }
-              className="flex-1 accent-violet-600 cursor-pointer"
+              className="w-full accent-violet-600 cursor-pointer"
             />
-            <span className="w-9 text-right font-mono-tabular text-[11px] font-semibold">
-              {lightingSettings.fillIntensity.toFixed(2)}
-            </span>
           </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-700">Tinte</span>
+            <div className="flex items-center gap-1">
+              {FILL_TINT_PRESETS.map((p) => (
+                <button
+                  key={p.hex}
+                  type="button"
+                  onClick={() => onLightingChange({ ...lightingSettings, fillColor: p.hex })}
+                  className={`rounded-md border px-2 py-1 text-[10px] font-medium cursor-pointer ${
+                    lightingSettings.fillColor.toLowerCase() === p.hex
+                      ? 'border-violet-600 bg-violet-50 text-violet-900'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+              <input
+                type="color"
+                aria-label="Tinte de relleno"
+                value={lightingSettings.fillColor}
+                onChange={(e) =>
+                  onLightingChange({ ...lightingSettings, fillColor: e.target.value })
+                }
+                className="h-6 w-6 cursor-pointer rounded border border-slate-200 p-0"
+              />
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* ACTIVE BLOCK 3: LUZ AMBIENTAL / ENTORNO IBL */}
+      {activeBlock === 'ambient' && (
+        <section className="space-y-3 border-t border-slate-200/80 pt-3 forma-reveal">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] text-slate-600">Tinte de relleno</span>
-            <input
-              type="color"
-              value={lightingSettings.fillColor}
-              onChange={(e) =>
-                onLightingChange({ ...lightingSettings, fillColor: e.target.value })
-              }
-              className="h-5 w-8 cursor-pointer rounded border border-slate-200 p-0"
-            />
-          </div>
-        </div>
-      </section>
-
-      {/* 3. Entorno & Reflejos (Environment IBL + Rotation) */}
-      <section className="space-y-3 border-t border-slate-200 pt-5">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 font-display text-sm font-semibold text-slate-950">
-            <Sparkles className="h-4 w-4 text-violet-600" />
-            <span>Entorno y reflejos</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => onEnvironmentChange(DEFAULT_ENVIRONMENT_SETTINGS)}
-            className="text-[11px] text-slate-500 hover:text-slate-950 cursor-pointer"
-          >
-            Restablecer
-          </button>
-        </div>
-
-        <div className="space-y-1.5">
-          {ENVIRONMENT_PRESETS.map((env) => (
+            <span className="text-xs font-semibold text-slate-900">Luz ambiental e IBL</span>
             <button
-              key={env.id}
               type="button"
-              onClick={() =>
-                onEnvironmentChange({ ...environmentSettings, preset: env.id })
-              }
-              className={`w-full rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer ${
-                environmentSettings.preset === env.id
-                  ? 'border-violet-600 bg-violet-50'
-                  : 'border-slate-200 bg-white hover:bg-slate-50'
-              }`}
+              onClick={() => onEnvironmentChange(DEFAULT_ENVIRONMENT_SETTINGS)}
+              className="text-[11px] text-slate-500 hover:text-slate-950 cursor-pointer"
             >
-              <div className="text-[11px] font-semibold text-slate-950">{env.label}</div>
-              <div className="text-[11px] text-slate-500">{env.desc}</div>
+              Restablecer
             </button>
-          ))}
-        </div>
+          </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
-          <div className="flex items-center gap-2">
-            <span className="w-20 text-[11px] text-slate-600">Intensidad</span>
+          <div className="grid grid-cols-3 gap-1.5">
+            {ENVIRONMENT_PRESETS.map((env) => {
+              const active = environmentSettings.preset === env.id;
+              return (
+                <button
+                  key={env.id}
+                  type="button"
+                  onClick={() =>
+                    onEnvironmentChange({ ...environmentSettings, preset: env.id })
+                  }
+                  className={`overflow-hidden rounded-xl border text-left transition-all cursor-pointer ${
+                    active
+                      ? 'border-violet-600 ring-1 ring-violet-600 bg-violet-50/40'
+                      : 'border-slate-200 bg-white hover:border-slate-300'
+                  }`}
+                >
+                  <div
+                    className="h-10 w-full border-b border-slate-100"
+                    style={{ background: env.previewGradient }}
+                  />
+                  <div className="px-1.5 py-1.5 text-[10px] font-medium text-slate-900 truncate text-center">
+                    {env.label}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-700">Intensidad entorno</span>
+              <span className="font-mono-tabular text-[11px] font-semibold text-slate-700">
+                {environmentSettings.intensity.toFixed(2)}
+              </span>
+            </div>
             <input
               type="range"
+              aria-label="Intensidad entorno IBL"
               min={0}
               max={2.5}
               step={0.05}
@@ -429,15 +504,72 @@ export default function EditorLightingPanel({
                   intensity: parseFloat(e.target.value),
                 })
               }
-              className="flex-1 accent-violet-600 cursor-pointer"
+              className="w-full accent-violet-600 cursor-pointer"
             />
-            <span className="w-9 text-right font-mono-tabular text-[11px]">
-              {environmentSettings.intensity.toFixed(2)}
-            </span>
+          </div>
+        </section>
+      )}
+
+      {/* Progressive Disclosure: Propiedades avanzadas (Azimut/Elevación numérico, Rotación IBL, Sombras & Exposición) */}
+      <AdvancedAccordion
+        title="Propiedades avanzadas"
+        summary={`Exp ${viewerSettings.exposure.toFixed(2)}`}
+        icon={<SlidersHorizontal className="h-3.5 w-3.5" />}
+      >
+        <div className="space-y-2 pb-2.5 border-b border-slate-100">
+          <div className="space-y-1">
+            <div className="flex justify-between text-[11px]">
+              <span className="text-slate-600">Azimut principal</span>
+              <span className="font-mono-tabular text-slate-700">
+                {lightingSettings.keyAzimuth}°
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={360}
+              step={1}
+              value={lightingSettings.keyAzimuth}
+              onChange={(e) =>
+                onLightingChange({
+                  ...lightingSettings,
+                  keyAzimuth: parseInt(e.target.value, 10),
+                })
+              }
+              className="w-full accent-violet-600 cursor-pointer"
+            />
           </div>
 
-          <div className="flex items-center gap-2">
-            <span className="w-20 text-[11px] text-slate-600">Rotación env</span>
+          <div className="space-y-1">
+            <div className="flex justify-between text-[11px]">
+              <span className="text-slate-600">Elevación principal</span>
+              <span className="font-mono-tabular text-slate-700">
+                {lightingSettings.keyElevation}°
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={90}
+              step={1}
+              value={lightingSettings.keyElevation}
+              onChange={(e) =>
+                onLightingChange({
+                  ...lightingSettings,
+                  keyElevation: parseInt(e.target.value, 10),
+                })
+              }
+              className="w-full accent-violet-600 cursor-pointer"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex justify-between text-[11px]">
+              <span className="text-slate-600">Rotación IBL</span>
+              <span className="font-mono-tabular text-slate-700">
+                {environmentSettings.rotationDeg}°
+              </span>
+            </div>
             <input
               type="range"
               min={0}
@@ -450,42 +582,42 @@ export default function EditorLightingPanel({
                   rotationDeg: parseInt(e.target.value, 10),
                 })
               }
-              className="flex-1 accent-violet-600 cursor-pointer"
+              className="w-full accent-violet-600 cursor-pointer"
             />
-            <span className="w-9 text-right font-mono-tabular text-[11px]">
-              {environmentSettings.rotationDeg}°
-            </span>
           </div>
         </div>
-      </section>
 
-      {/* 4. Sombras y Exposición ACES */}
-      <section className="space-y-2.5 border-t border-slate-200 pt-5">
-        <div className="flex items-center justify-between">
-          <h2 className="font-display text-sm font-semibold text-slate-950">
-            Sombras y exposición
-          </h2>
-          <button
-            type="button"
-            onClick={() =>
-              onViewerChange({
-                ...viewerSettings,
-                shadowsEnabled: !viewerSettings.shadowsEnabled,
-              })
-            }
-            className={`px-2 py-0.5 rounded text-[11px] font-medium border cursor-pointer ${
-              viewerSettings.shadowsEnabled
-                ? 'border-slate-900 bg-slate-900 text-white'
-                : 'border-slate-300 bg-white text-slate-600'
-            }`}
-          >
-            {viewerSettings.shadowsEnabled ? 'Sombras ON' : 'Sombras OFF'}
-          </button>
-        </div>
+        {/* Sombras y Exposición ACES */}
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-slate-700">
+              Sombras y exposición
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                onViewerChange({
+                  ...viewerSettings,
+                  shadowsEnabled: !viewerSettings.shadowsEnabled,
+                })
+              }
+              className={`rounded border px-2 py-0.5 text-[10px] font-medium cursor-pointer ${
+                viewerSettings.shadowsEnabled
+                  ? 'border-slate-900 bg-slate-900 text-white'
+                  : 'border-slate-300 bg-white text-slate-600'
+              }`}
+            >
+              {viewerSettings.shadowsEnabled ? 'ON' : 'OFF'}
+            </button>
+          </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
-          <div className="flex items-center gap-2">
-            <span className="w-24 text-[11px] text-slate-600">Intensidad suelo</span>
+          <div className="space-y-1">
+            <div className="flex justify-between text-[11px]">
+              <span className="text-slate-600">Intensidad sombra</span>
+              <span className="font-mono-tabular text-slate-700">
+                {Math.round(viewerSettings.shadowIntensity * 100)}%
+              </span>
+            </div>
             <input
               type="range"
               min={0.04}
@@ -498,15 +630,17 @@ export default function EditorLightingPanel({
                   shadowIntensity: parseFloat(e.target.value),
                 })
               }
-              className="flex-1 accent-violet-600 cursor-pointer"
+              className="w-full accent-violet-600 cursor-pointer"
             />
-            <span className="w-9 text-right font-mono-tabular text-[11px]">
-              {Math.round(viewerSettings.shadowIntensity * 100)}%
-            </span>
           </div>
 
-          <div className="flex items-center gap-2">
-            <span className="w-24 text-[11px] text-slate-600">Suavizado</span>
+          <div className="space-y-1">
+            <div className="flex justify-between text-[11px]">
+              <span className="text-slate-600">Suavizado sombra</span>
+              <span className="font-mono-tabular text-slate-700">
+                {viewerSettings.shadowSoftness.toFixed(1)}
+              </span>
+            </div>
             <input
               type="range"
               min={0}
@@ -519,15 +653,17 @@ export default function EditorLightingPanel({
                   shadowSoftness: parseFloat(e.target.value),
                 })
               }
-              className="flex-1 accent-violet-600 cursor-pointer"
+              className="w-full accent-violet-600 cursor-pointer"
             />
-            <span className="w-9 text-right font-mono-tabular text-[11px]">
-              {viewerSettings.shadowSoftness.toFixed(1)}
-            </span>
           </div>
 
-          <div className="flex items-center gap-2 pt-1 border-t border-slate-100">
-            <span className="w-24 text-[11px] font-medium text-slate-700">Exposición</span>
+          <div className="space-y-1">
+            <div className="flex justify-between text-[11px]">
+              <span className="font-medium text-slate-700">Exposición ACES</span>
+              <span className="font-mono-tabular font-semibold text-slate-900">
+                {viewerSettings.exposure.toFixed(2)}
+              </span>
+            </div>
             <input
               type="range"
               min={0.4}
@@ -540,14 +676,11 @@ export default function EditorLightingPanel({
                   exposure: parseFloat(e.target.value),
                 })
               }
-              className="flex-1 accent-violet-600 cursor-pointer"
+              className="w-full accent-violet-600 cursor-pointer"
             />
-            <span className="w-9 text-right font-mono-tabular text-[11px] font-semibold">
-              {viewerSettings.exposure.toFixed(2)}
-            </span>
           </div>
         </div>
-      </section>
+      </AdvancedAccordion>
     </div>
   );
 }

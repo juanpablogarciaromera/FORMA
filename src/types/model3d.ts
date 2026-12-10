@@ -345,6 +345,21 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   castShadow: true,
 };
 
+export type TextureApplyLifecycleStatus =
+  | 'idle'
+  | 'loading'
+  | 'loaded'
+  | 'applied'
+  | 'error';
+
+export interface SurfaceTextureStatus {
+  status: TextureApplyLifecycleStatus;
+  targetUrl?: string;
+  label?: string;
+  message?: string;
+  isLocalOnly?: boolean;
+}
+
 export interface PersonalGalleryImage {
   id: string;
   projectId: string;
@@ -357,8 +372,21 @@ export interface PersonalGalleryImage {
   width: number;
   height: number;
   usages: EnvironmentSurfaceTarget[];
+  originKind?: 'local' | 'web';
+  webSource?: string;
+  sourceUrl?: string;
+  author?: string;
+  license?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface UploadGalleryResult {
+  uploaded: PersonalGalleryImage[];
+  cloudSynced: boolean;
+  storageWarning?: string;
+  applyStatus: 'applied' | 'not_applied';
+  surface?: EnvironmentSurfaceTarget;
 }
 
 export interface EnvironmentCombinationPreset {

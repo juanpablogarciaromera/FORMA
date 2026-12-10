@@ -26,6 +26,7 @@ import type {
   ProjectFolder,
 } from '../types/model3d';
 import DocumentViewerContent from './DocumentViewerContent';
+import { InfoTooltip } from './ui/InspectorPrimitives';
 
 interface EditorContentPanelProps {
   projectId: string | null;
@@ -121,6 +122,7 @@ export default function EditorContentPanel({
   };
   const [newFolderName, setNewFolderName] = useState('');
   const [newFolderIcon, setNewFolderIcon] = useState<FolderIconId>('folder');
+  const [showNewIconPicker, setShowNewIconPicker] = useState(false);
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
   const [editFolderName, setEditFolderName] = useState('');
   const [editFolderIcon, setEditFolderIcon] = useState<FolderIconId>('folder');
@@ -161,15 +163,16 @@ export default function EditorContentPanel({
 
   if (!isAuthenticated) {
     return (
-      <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 text-center space-y-3">
+      <div className="rounded-xl border border-slate-200/80 bg-[#FAF9F6] p-5 text-center space-y-3">
         <FolderPlus className="mx-auto h-7 w-7 text-violet-600" />
-        <h3 className="font-display text-sm font-semibold text-slate-950">
-          Carpetas y documentación en la nube
-        </h3>
-        <p className="text-xs text-slate-600 leading-relaxed">
-          Iniciá sesión con Google para crear carpetas ilimitadas y adjuntar PDFs, renders,
-          fotografías y textos explicativos en Firebase Storage.
-        </p>
+        <div className="space-y-1">
+          <h3 className="font-display text-sm font-semibold text-slate-950">
+            Carpetas y documentación
+          </h3>
+          <p className="text-[11px] text-slate-500">
+            Iniciá sesión para adjuntar PDFs, renders, fotos y notas.
+          </p>
+        </div>
         <button
           type="button"
           onClick={() => void onSignIn()}
@@ -183,23 +186,25 @@ export default function EditorContentPanel({
 
   if (!projectId) {
     return (
-      <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 text-center space-y-3">
+      <div className="rounded-xl border border-slate-200/80 bg-[#FAF9F6] p-5 text-center space-y-3">
         <FolderPlus className="mx-auto h-7 w-7 text-violet-600" />
-        <h3 className="font-display text-sm font-semibold text-slate-950">
-          Inicializá el proyecto borrador
-        </h3>
-        <p className="text-xs text-slate-600 leading-relaxed">
-          {hasLoadedModel
-            ? 'Guardá primero el borrador inicial del modelo 3D en Firebase para adjuntar carpetas, PDFs y renders.'
-            : 'Cargá un modelo 3D en la pestaña Escena y guardá el borrador para organizar tu documentación.'}
-        </p>
+        <div className="space-y-1">
+          <h3 className="font-display text-sm font-semibold text-slate-950">
+            Guardá el borrador inicial
+          </h3>
+          <p className="text-[11px] text-slate-500">
+            {hasLoadedModel
+              ? 'Necesario para habilitar carpetas, PDFs y renders.'
+              : 'Cargá un modelo 3D primero.'}
+          </p>
+        </div>
         {hasLoadedModel && (
           <button
             type="button"
             onClick={() => void onInitializeDraftProject()}
             className="w-full rounded-lg bg-violet-600 px-4 py-2 text-xs font-medium text-white hover:bg-violet-700 cursor-pointer"
           >
-            Guardar borrador inicial en Firebase
+            Guardar borrador en la nube
           </button>
         )}
       </div>
@@ -267,17 +272,37 @@ export default function EditorContentPanel({
     <div className="space-y-5 text-xs text-slate-800">
       {/* Create Folder */}
       <section className="space-y-2.5">
-        <div className="flex items-center justify-between">
-          <h2 className="font-display text-sm font-semibold text-slate-950">
-            Carpetas del proyecto
-          </h2>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-slate-500">
+              Carpetas
+            </h2>
+            <InfoTooltip
+              align="left"
+              text="Organizá planos, renders y memorias. Solo las carpetas con archivos se ven en el enlace público."
+            />
+          </div>
           <span className="font-mono-tabular text-[11px] text-slate-500">
-            {folders.length} carpeta(s)
+            {folders.length}
           </span>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
+        <div className="rounded-xl border border-slate-200/80 bg-[#FAF9F6] p-2 space-y-2">
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowNewIconPicker((v) => !v)}
+              title="Elegir ícono"
+              aria-label="Elegir ícono de carpeta"
+              aria-expanded={showNewIconPicker}
+              className={`flex h-8 w-8 items-center justify-center rounded-lg border transition-colors shrink-0 cursor-pointer ${
+                showNewIconPicker
+                  ? 'border-violet-600 bg-violet-50 text-violet-700'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              {renderFolderIcon(newFolderIcon, 'h-3.5 w-3.5')}
+            </button>
             <input
               type="text"
               value={newFolderName}
@@ -289,51 +314,55 @@ export default function EditorContentPanel({
                   void handleCreateFolderSubmit();
                 }
               }}
-              placeholder="Ej. Planos constructivos, Renders..."
-              className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-600"
+              placeholder="Nueva carpeta (ej. Planos)"
+              className="flex-1 min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-600"
             />
             <button
               type="button"
               onClick={() => void handleCreateFolderSubmit()}
               disabled={!newFolderName.trim()}
-              className="inline-flex items-center gap-1 rounded-lg bg-slate-950 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-40 cursor-pointer shrink-0"
+              className="inline-flex h-8 items-center gap-1 rounded-lg bg-violet-600 px-2.5 text-xs font-medium text-white hover:bg-violet-700 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
             >
               <Plus className="h-3.5 w-3.5" />
               Crear
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1">
-            {FOLDER_ICONS.map((ic) => (
-              <button
-                key={ic.id}
-                type="button"
-                onClick={() => setNewFolderIcon(ic.id)}
-                title={ic.label}
-                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-medium cursor-pointer ${
-                  newFolderIcon === ic.id
-                    ? 'border-violet-600 bg-violet-50 text-violet-900'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                {renderFolderIcon(ic.id, 'h-3 w-3')}
-                <span>{ic.label}</span>
-              </button>
-            ))}
-          </div>
+          {showNewIconPicker && (
+            <div className="flex flex-wrap items-center gap-1 pt-0.5 forma-reveal">
+              {FOLDER_ICONS.map((ic) => (
+                <button
+                  key={ic.id}
+                  type="button"
+                  onClick={() => {
+                    setNewFolderIcon(ic.id);
+                    setShowNewIconPicker(false);
+                  }}
+                  title={ic.label}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-medium cursor-pointer ${
+                    newFolderIcon === ic.id
+                      ? 'border-violet-600 bg-violet-50 text-violet-900'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {renderFolderIcon(ic.id, 'h-3 w-3')}
+                  <span>{ic.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {actionError && (
-          <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
             {actionError}
           </div>
         )}
 
         {/* Folders list */}
         {folders.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-300 p-4 text-center text-[11px] text-slate-500">
-            Creá tu primera carpeta para organizar láminas PDF, renders, fotografías o memorias
-            descriptivas.
+          <div className="rounded-xl border border-dashed border-slate-300 bg-[#FAF9F6] p-4 text-center text-[11px] text-slate-500">
+            Creá una carpeta para subir PDFs, renders o notas.
           </div>
         ) : (
           <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
@@ -420,9 +449,7 @@ export default function EditorContentPanel({
                             {folder.name}
                           </div>
                           <div className="font-mono-tabular text-[10px] text-slate-500">
-                            {count === 0
-                              ? 'Vacía (no visible al visitante)'
-                              : `${count} elemento(s)`}
+                            {count === 0 ? 'Vacía' : `${count} archivo(s)`}
                           </div>
                         </div>
                       </button>
@@ -478,42 +505,42 @@ export default function EditorContentPanel({
 
       {/* Active Folder Content Manager */}
       {activeFolder && (
-        <section className="space-y-3 border-t border-slate-200 pt-5">
+        <section className="space-y-3 border-t border-slate-200/80 pt-4">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="font-display text-sm font-semibold text-slate-950 truncate">
+            <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-slate-500 truncate">
               Contenido · {activeFolder.name}
             </h3>
             <button
               type="button"
               onClick={() => setShowTextForm((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0 whitespace-nowrap"
             >
               <FileText className="h-3 w-3 text-violet-600" />
-              Agregar texto
+              Texto
             </button>
           </div>
 
           {/* Inline Add Text Form */}
           {showTextForm && (
-            <div className="rounded-xl border border-violet-200 bg-violet-50/50 p-3 space-y-2">
+            <div className="rounded-xl border border-violet-200 bg-violet-50/40 p-3 space-y-2 forma-reveal">
               <div className="text-[11px] font-semibold text-slate-900">
-                Nuevo texto explicativo
+                Nota o texto
               </div>
               <input
                 type="text"
                 maxLength={160}
                 value={textTitle}
                 onChange={(e) => setTextTitle(e.target.value)}
-                placeholder="Título del apartado (ej. Proceso de fabricación)"
-                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                placeholder="Título (ej. Proceso)"
+                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-600"
               />
               <textarea
                 rows={4}
                 maxLength={20000}
                 value={textContent}
                 onChange={(e) => setTextContent(e.target.value)}
-                placeholder="Explicación detallada, materiales, criterios de diseño o conclusiones..."
-                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                placeholder="Contenido..."
+                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-600"
               />
               <div className="flex justify-end gap-2">
                 <button
@@ -532,9 +559,9 @@ export default function EditorContentPanel({
                     setTextContent('');
                     setShowTextForm(false);
                   }}
-                  className="rounded-lg bg-slate-950 px-3 py-1 text-[11px] font-medium text-white disabled:opacity-40 cursor-pointer"
+                  className="rounded-lg bg-violet-600 px-3 py-1 text-[11px] font-medium text-white disabled:opacity-40 cursor-pointer"
                 >
-                  Guardar texto
+                  Guardar
                 </button>
               </div>
             </div>
@@ -548,16 +575,18 @@ export default function EditorContentPanel({
             }}
             onDragLeave={() => setIsDraggingFiles(false)}
             onDrop={handleDropFiles}
-            className={`rounded-xl border-2 border-dashed p-3.5 text-center transition-colors ${
+            className={`rounded-xl border border-dashed p-3 text-center transition-colors ${
               isDraggingFiles
                 ? 'border-violet-600 bg-violet-50'
-                : 'border-slate-300 bg-slate-50/70'
+                : 'border-slate-300 bg-[#FAF9F6]'
             }`}
           >
-            <Upload className="mx-auto h-4 w-4 text-slate-600" />
-            <p className="mt-1 text-xs font-medium text-slate-800">
-              Arrastrá archivos PDF o imágenes / renders
-            </p>
+            <div className="flex items-center justify-center gap-2">
+              <Upload className="h-3.5 w-3.5 text-slate-500" />
+              <span className="text-xs font-medium text-slate-800">
+                Subir PDF o imágenes
+              </span>
+            </div>
             <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
               <select
                 value={uploadImageRole}
@@ -565,18 +594,18 @@ export default function EditorContentPanel({
                   setUploadImageRole(e.target.value as 'image' | 'render' | 'photo')
                 }
                 className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700"
-                title="Clasificación para imágenes"
+                title="Tipo de imagen"
               >
-                <option value="render">Clasificar imágenes como Render</option>
-                <option value="photo">Clasificar imágenes como Fotografía</option>
-                <option value="image">Clasificar imágenes como Imagen</option>
+                <option value="render">Tipo: Render</option>
+                <option value="photo">Tipo: Fotografía</option>
+                <option value="image">Tipo: Imagen</option>
               </select>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="rounded-md bg-slate-950 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-800 cursor-pointer"
+                className="rounded-md bg-slate-950 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap"
               >
-                Seleccionar PDF / Imágenes
+                Seleccionar
               </button>
             </div>
             <input
@@ -610,8 +639,8 @@ export default function EditorContentPanel({
 
           {/* Folder Items List */}
           {folderItems.length === 0 ? (
-            <div className="rounded-lg border border-slate-200 bg-white p-3.5 text-center text-[11px] text-slate-500">
-              Carpeta vacía. Agregá un PDF, render, foto o texto explicativo.
+            <div className="rounded-lg border border-slate-200/80 bg-[#FAF9F6] p-3 text-center text-[11px] text-slate-500">
+              Carpeta vacía.
             </div>
           ) : (
             <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">

@@ -245,6 +245,11 @@
         "width": { "type": "number" },
         "height": { "type": "number" },
         "usages": { "type": "array" },
+        "originKind": { "type": "string", "enum": ["local", "web"] },
+        "webSource": { "type": "string", "maxLength": 64 },
+        "sourceUrl": { "type": "string", "maxLength": 2048 },
+        "author": { "type": "string", "maxLength": 160 },
+        "license": { "type": "string", "maxLength": 80 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

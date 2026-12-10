@@ -597,7 +597,7 @@ async function createApp() {
         const upstream = await fetch(safeUrl.toString(), {
           headers: {
             'User-Agent': USER_AGENT,
-            Accept: 'image/png,image/jpeg,image/webp,image/*;q=0.8',
+            Accept: 'image/webp,image/png,image/jpeg,image/*,*/*;q=0.8',
           },
           redirect: 'follow',
           signal: controller.signal,

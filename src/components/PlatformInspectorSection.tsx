@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import {
   AlertCircle,
-  ChevronDown,
-  ChevronRight,
+  Check,
   Crosshair,
   Eye,
   EyeOff,
@@ -10,24 +9,21 @@ import {
   Layers,
   Link2,
   Link2Off,
+  Loader2,
   Maximize2,
-  Palette,
+  Move,
   RotateCcw,
-  Sliders,
-  Sparkles,
+  SlidersHorizontal,
   Trash2,
   Upload,
 } from 'lucide-react';
+import { getRenderableImageUrl, readImageDimensions } from '../lib/environmentLibrary';
 import {
   FLOOR_COLOR_PRESETS,
   FLOOR_MATERIALS,
   getFloorMaterialById,
-  hexToRgb,
-  normalizeHexColor,
-  parseRgbChannel,
-  rgbToHex,
-  validateCustomFloorImageFile,
 } from '../lib/floorMaterials';
+import { formatBytes } from '../lib/modelLoader';
 import {
   PLATFORM_EDGE_STYLES,
   PLATFORM_SHAPES,
@@ -43,32 +39,37 @@ import {
   type FloorTextureFit,
   type PersonalGalleryImage,
   type PlatformDimensionUnit,
-  type PlatformMode,
   type PlatformSettings,
   type PlatformShapeType,
+  type SurfaceTextureStatus,
 } from '../types/model3d';
 import type { ModelWorldBoundsSnapshot } from './FormaViewport3D';
+import {
+  AdvancedAccordion,
+  ColorSwatchSelector,
+  InfoTooltip,
+  SurfaceModeSelector,
+} from './ui/InspectorPrimitives';
 
 interface PlatformInspectorSectionProps {
   platformSettings: PlatformSettings;
   alignToBase: boolean;
   onAlignToBaseChange: (align: boolean) => void;
   onChange: (next: PlatformSettings) => void;
-  onSelectCustomPlatformFile: (file: File) => void;
+  onSelectCustomPlatformFile: (file: File) => Promise<void>;
   onRemoveCustomPlatform: () => void;
   onGetModelWorldBounds: () => ModelWorldBoundsSnapshot | null;
   galleryImages: PersonalGalleryImage[];
   platformTextureError: string | null;
   isUploadingCustomPlatform: boolean;
+  customPlatformUploadPercent?: number;
   hasPendingLocalCustomPlatform: boolean;
+  surfaceStatus?: SurfaceTextureStatus;
+  canRestorePrevious?: boolean;
+  onRestorePrevious?: () => void;
+  onAssignGalleryImage?: (image: PersonalGalleryImage, target: 'platform') => Promise<void>;
   onOpenWebSearch?: () => void;
 }
-
-const SURFACE_MODES: Array<{ id: PlatformMode; label: string }> = [
-  { id: 'solid', label: 'Color sólido' },
-  { id: 'material', label: 'Materiales' },
-  { id: 'custom', label: 'Textura propia' },
-];
 
 const FIT_OPTIONS: Array<{ id: FloorTextureFit; label: string }> = [
   { id: 'repeat', label: 'Repetir' },
@@ -77,44 +78,6 @@ const FIT_OPTIONS: Array<{ id: FloorTextureFit; label: string }> = [
 ];
 
 const UNIT_OPTIONS: PlatformDimensionUnit[] = ['mm', 'cm', 'm'];
-
-function AccordionBlock({
-  title,
-  defaultOpen = true,
-  badge,
-  children,
-}: {
-  title: string;
-  defaultOpen?: boolean;
-  badge?: string;
-  children: ReactNode;
-}) {
-  const [open, setOpen] = useState(defaultOpen);
-  return (
-    <div className="border-t border-slate-200 pt-3">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center justify-between gap-2 pb-2.5 text-left cursor-pointer group"
-      >
-        <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-800 group-hover:text-slate-950">
-          {open ? (
-            <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-          ) : (
-            <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
-          )}
-          {title}
-        </span>
-        {badge && (
-          <span className="font-mono-tabular text-[10px] font-medium text-slate-500">
-            {badge}
-          </span>
-        )}
-      </button>
-      {open && <div className="space-y-3 pb-1">{children}</div>}
-    </div>
-  );
-}
 
 export default function PlatformInspectorSection({
   platformSettings,
@@ -127,21 +90,25 @@ export default function PlatformInspectorSection({
   galleryImages,
   platformTextureError,
   isUploadingCustomPlatform,
+  customPlatformUploadPercent = 0,
   hasPendingLocalCustomPlatform,
+  surfaceStatus,
+  canRestorePrevious = false,
+  onRestorePrevious,
+  onAssignGalleryImage,
   onOpenWebSearch,
 }: PlatformInspectorSectionProps) {
   const [shapeThumbs, setShapeThumbs] = useState<Partial<Record<PlatformShapeType, string>>>({});
   const [isDragOver, setIsDragOver] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
-  const [hexDraft, setHexDraft] = useState(platformSettings.color.toUpperCase());
-  const [hexError, setHexError] = useState<string | null>(null);
-  const initialRgb = hexToRgb(platformSettings.color) ?? { r: 244, g: 242, b: 239 };
-  const [rgbDraft, setRgbDraft] = useState({
-    r: String(initialRgb.r),
-    g: String(initialRgb.g),
-    b: String(initialRgb.b),
-  });
-  const [rgbError, setRgbError] = useState<string | null>(null);
+  const [isValidatingFile, setIsValidatingFile] = useState(false);
+  const [stagedFile, setStagedFile] = useState<{
+    file: File;
+    previewUrl: string;
+    width: number;
+    height: number;
+  } | null>(null);
+  const stagedPreviewUrlRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -149,18 +116,13 @@ export default function PlatformInspectorSection({
   }, []);
 
   useEffect(() => {
-    setHexDraft(platformSettings.color.toUpperCase());
-    setHexError(null);
-    const parsed = hexToRgb(platformSettings.color);
-    if (parsed) {
-      setRgbDraft({
-        r: String(parsed.r),
-        g: String(parsed.g),
-        b: String(parsed.b),
-      });
-      setRgbError(null);
-    }
-  }, [platformSettings.color]);
+    return () => {
+      if (stagedPreviewUrlRef.current) {
+        URL.revokeObjectURL(stagedPreviewUrlRef.current);
+        stagedPreviewUrlRef.current = null;
+      }
+    };
+  }, []);
 
   const shapeDesc =
     PLATFORM_SHAPES.find((s) => s.id === platformSettings.shape) ?? PLATFORM_SHAPES[0];
@@ -263,42 +225,55 @@ export default function PlatformInspectorSection({
     });
   };
 
-  const handleHexInput = (raw: string) => {
-    setHexDraft(raw);
-    const norm = normalizeHexColor(raw);
-    if (!norm) {
-      setHexError('HEX inválido (ej. #F4F2EF)');
-      return;
+  const clearStagedFile = () => {
+    if (stagedPreviewUrlRef.current) {
+      URL.revokeObjectURL(stagedPreviewUrlRef.current);
+      stagedPreviewUrlRef.current = null;
     }
-    setHexError(null);
-    applyHex(norm);
+    setStagedFile(null);
   };
 
-  const handleRgbInput = (channel: 'r' | 'g' | 'b', raw: string) => {
-    const nextDraft = { ...rgbDraft, [channel]: raw };
-    setRgbDraft(nextDraft);
-    const r = parseRgbChannel(nextDraft.r);
-    const g = parseRgbChannel(nextDraft.g);
-    const b = parseRgbChannel(nextDraft.b);
-    if (r === null || g === null || b === null) {
-      setRgbError('RGB 0–255');
-      return;
+  const stagePlatformImageFile = async (file: File) => {
+    setFileError(null);
+    setIsValidatingFile(true);
+    try {
+      const dims = await readImageDimensions(file);
+      const previewUrl = URL.createObjectURL(file);
+      if (stagedPreviewUrlRef.current) {
+        URL.revokeObjectURL(stagedPreviewUrlRef.current);
+      }
+      stagedPreviewUrlRef.current = previewUrl;
+      setStagedFile({ file, previewUrl, width: dims.width, height: dims.height });
+    } catch (err) {
+      setFileError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo leer la imagen. Verificá que sea PNG, JPG o WEBP válido.',
+      );
+    } finally {
+      setIsValidatingFile(false);
     }
-    setRgbError(null);
-    applyHex(rgbToHex(r, g, b));
+  };
+
+  const confirmStagedPlatformFile = async () => {
+    if (!stagedFile) return;
+    const pending = stagedFile;
+    setFileError(null);
+    try {
+      await onSelectCustomPlatformFile(pending.file);
+      clearStagedFile();
+    } catch (err) {
+      setFileError(
+        err instanceof Error ? err.message : 'No se pudo aplicar la textura en la plataforma.',
+      );
+    }
   };
 
   const handleFileInput = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const err = validateCustomFloorImageFile(file);
-    if (err) {
-      setFileError(err);
-      return;
-    }
-    setFileError(null);
-    onSelectCustomPlatformFile(file);
+    void stagePlatformImageFile(file);
   };
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
@@ -306,13 +281,7 @@ export default function PlatformInspectorSection({
     setIsDragOver(false);
     const file = e.dataTransfer.files?.[0];
     if (!file) return;
-    const err = validateCustomFloorImageFile(file);
-    if (err) {
-      setFileError(err);
-      return;
-    }
-    setFileError(null);
-    onSelectCustomPlatformFile(file);
+    void stagePlatformImageFile(file);
   };
 
   const activeMaterial = getFloorMaterialById(platformSettings.materialId);
@@ -321,9 +290,21 @@ export default function PlatformInspectorSection({
     (platformSettings.mode === 'material' ||
       (platformSettings.mode === 'custom' && Boolean(platformSettings.customTextureUrl)));
 
+  const activeShapeThumb = shapeThumbs[platformSettings.shape];
+  const primaryDimLabel =
+    platformSettings.shape === 'circle'
+      ? 'Diámetro'
+      : platformSettings.shape === 'square'
+        ? 'Lado'
+        : 'Ancho';
+
+  const dimensionsSummary = shapeDesc.usesIndependentDepth
+    ? `${platformSettings.width}×${platformSettings.depth}×${platformSettings.thickness} ${unit}`
+    : `${platformSettings.width}×${platformSettings.thickness} ${unit}`;
+
   return (
-    <div className="space-y-3.5 text-xs text-slate-800">
-      {/* Visibility & Reset Header */}
+    <div className="space-y-4 text-xs text-slate-800">
+      {/* Level 1 Header Actions */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
           <button
@@ -331,7 +312,7 @@ export default function PlatformInspectorSection({
             onClick={() =>
               onChange({ ...platformSettings, visible: !platformSettings.visible })
             }
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
               platformSettings.visible
                 ? 'border-slate-900 bg-slate-900 text-white'
                 : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
@@ -342,42 +323,97 @@ export default function PlatformInspectorSection({
             ) : (
               <EyeOff className="h-3.5 w-3.5" />
             )}
-            <span>{platformSettings.visible ? 'Plataforma activa' : 'Plataforma oculta'}</span>
+            <span>{platformSettings.visible ? 'Activa' : 'Oculta'}</span>
           </button>
+          <InfoTooltip
+            text="Base paramétrica independiente del modelo 3D. Se guarda automáticamente con tu proyecto."
+            align="left"
+          />
         </div>
+
         <button
           type="button"
           onClick={() => onChange({ ...DEFAULT_PLATFORM_SETTINGS })}
-          className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-950 cursor-pointer"
+          className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-950 whitespace-nowrap shrink-0 cursor-pointer"
         >
           <RotateCcw className="h-3 w-3" />
           Restablecer
         </button>
       </div>
 
-      {/* Quick Model Actions */}
+      {/* Compact Hidden Banner */}
+      {!platformSettings.visible && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-amber-900 uppercase shrink-0">
+              Plataforma oculta
+            </span>
+            <InfoTooltip
+              text="La geometría está oculta en el visor. Al mostrarla conservará sus medidas y material."
+              align="left"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => onChange({ ...platformSettings, visible: true })}
+            className="rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Mostrar plataforma
+          </button>
+        </div>
+      )}
+
+      {/* Quick Model Framing Actions */}
       <div className="grid grid-cols-2 gap-1.5">
         <button
           type="button"
           onClick={handleCenterUnderModel}
-          className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+          className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Crosshair className="h-3.5 w-3.5 text-violet-600" />
-          Centrar bajo modelo
+          Centrar base
         </button>
         <button
           type="button"
           onClick={handleFitToModel}
-          className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-[11px] font-medium text-violet-900 hover:bg-violet-100 cursor-pointer"
+          className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-[11px] font-medium text-violet-900 hover:bg-violet-100 whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Maximize2 className="h-3.5 w-3.5 text-violet-600" />
           Ajustar al modelo
         </button>
       </div>
 
-      {/* 1. Geometría de plataforma */}
-      <AccordionBlock title="Geometría 3D" badge={shapeDesc.shortLabel}>
-        <div className="grid grid-cols-3 gap-1.5">
+      {/* LEVEL 2: Forma (Visual 3D Thumbnail Selector) */}
+      <section className="space-y-2.5 border-t border-slate-200/80 pt-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-slate-500">
+            Forma
+          </h3>
+          <span className="font-mono-tabular text-[11px] font-medium text-violet-700">
+            {shapeDesc.shortLabel}
+          </span>
+        </div>
+
+        {/* Instant Live Mini-Preview Card of Selected Geometry */}
+        <div className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-[#FAF9F6] px-2.5 py-2">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white overflow-hidden">
+            {activeShapeThumb ? (
+              <img
+                src={activeShapeThumb}
+                alt={shapeDesc.label}
+                className="h-10 w-10 object-contain"
+              />
+            ) : (
+              <span className="font-mono-tabular text-[10px] text-slate-400">3D</span>
+            )}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-semibold text-slate-900 truncate">{shapeDesc.label}</div>
+            <div className="font-mono-tabular text-[11px] text-slate-500">{dimensionsSummary}</div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-4 gap-1.5">
           {PLATFORM_SHAPES.map((shape) => {
             const active = platformSettings.shape === shape.id;
             const thumb = shapeThumbs[shape.id];
@@ -386,215 +422,105 @@ export default function PlatformInspectorSection({
                 key={shape.id}
                 type="button"
                 onClick={() => handleSelectShape(shape.id)}
-                title={shape.description}
-                className={`flex flex-col items-center gap-1 rounded-xl border p-1.5 transition-all cursor-pointer ${
+                title={shape.label}
+                aria-pressed={active}
+                className={`flex flex-col items-center gap-1 rounded-xl border p-1.5 transition-all duration-150 cursor-pointer ${
                   active
-                    ? 'border-violet-600 bg-violet-50/70 text-violet-950 ring-1 ring-violet-600'
+                    ? 'border-violet-600 bg-violet-50/75 text-violet-950 ring-1 ring-violet-600'
                     : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
                 }`}
               >
-                <div className="flex h-12 w-full items-center justify-center rounded-lg bg-slate-100/70 overflow-hidden">
+                <div className="flex h-10 w-full items-center justify-center rounded-lg bg-[#FAF9F6] overflow-hidden">
                   {thumb ? (
                     <img
                       src={thumb}
                       alt={shape.label}
-                      className="h-11 w-11 object-contain"
+                      className="h-9 w-9 object-contain"
                     />
                   ) : (
                     <span className="text-[10px] font-mono-tabular text-slate-400">3D</span>
                   )}
                 </div>
-                <span className="w-full truncate text-center text-[10px] font-semibold">
-                  {shape.shortLabel}
+                <span className="w-full truncate text-center text-[10px] font-medium">
+                  {shape.id === 'rounded_rectangle' ? 'Curvo' : shape.shortLabel}
                 </span>
               </button>
             );
           })}
         </div>
+      </section>
 
-        {/* Edge Style */}
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-medium text-slate-600">Bordes</span>
-          </div>
-          <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-0.5">
-            {PLATFORM_EDGE_STYLES.map((st) => {
-              const active = platformSettings.edgeStyle === st.id;
-              return (
+      {/* LEVEL 2: Dimensiones contextuales */}
+      <section className="space-y-2.5 border-t border-slate-200/80 pt-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-slate-500">
+            Dimensiones
+          </h3>
+          <div className="flex items-center gap-1.5">
+            {shapeDesc.usesIndependentDepth && (
+              <button
+                type="button"
+                onClick={() =>
+                  onChange({
+                    ...platformSettings,
+                    lockAspectRatio: !platformSettings.lockAspectRatio,
+                  })
+                }
+                title="Bloquear proporción Ancho / Profundidad"
+                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-1 text-[10px] font-medium cursor-pointer ${
+                  platformSettings.lockAspectRatio
+                    ? 'border-violet-600 bg-violet-50 text-violet-900'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {platformSettings.lockAspectRatio ? (
+                  <Link2 className="h-3 w-3" />
+                ) : (
+                  <Link2Off className="h-3 w-3" />
+                )}
+              </button>
+            )}
+            <div className="grid grid-cols-3 gap-0.5 rounded-lg bg-slate-100 p-0.5">
+              {UNIT_OPTIONS.map((u) => (
                 <button
-                  key={st.id}
+                  key={u}
                   type="button"
-                  onClick={() => onChange({ ...platformSettings, edgeStyle: st.id })}
-                  className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-white text-slate-950 shadow-xs'
+                  onClick={() => handleUnitChange(u)}
+                  className={`rounded-md px-2 py-0.5 text-[10px] font-mono-tabular font-semibold cursor-pointer ${
+                    unit === u
+                      ? 'bg-white text-slate-950 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-950'
                   }`}
                 >
-                  {st.label}
+                  {u}
                 </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Conditional Corner Radius for Rounded Rectangle */}
-        {shapeDesc.usesCornerRadius && (
-          <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-2.5 space-y-1.5">
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="font-medium text-slate-700">Radio de esquina</span>
-              <div className="flex items-center gap-1">
-                <input
-                  type="number"
-                  step={spanStep}
-                  min={0}
-                  max={cornerMax}
-                  value={platformSettings.cornerRadius}
-                  onChange={(e) => {
-                    const v = parseFloat(e.target.value);
-                    if (Number.isFinite(v)) {
-                      onChange({
-                        ...platformSettings,
-                        cornerRadius: Math.max(0, Math.min(cornerMax, v)),
-                      });
-                    }
-                  }}
-                  className="w-16 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-right font-mono-tabular text-[11px]"
-                />
-                <span className="font-mono-tabular text-[10px] text-slate-500">{unit}</span>
-              </div>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={cornerMax}
-              step={spanStep * 0.5}
-              value={Math.min(platformSettings.cornerRadius, cornerMax)}
-              onChange={(e) =>
-                onChange({ ...platformSettings, cornerRadius: parseFloat(e.target.value) })
-              }
-              className="w-full accent-violet-600 cursor-pointer"
-            />
-          </div>
-        )}
-
-        {/* Conditional Organic Lobes & Irregularity */}
-        {shapeDesc.usesOrganicControls && (
-          <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-2.5 space-y-2.5">
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-medium text-slate-700">Curvatura (lóbulos)</span>
-                <span className="font-mono-tabular font-semibold text-slate-900">
-                  {platformSettings.organicLobes}
-                </span>
-              </div>
-              <input
-                type="range"
-                min={3}
-                max={8}
-                step={1}
-                value={platformSettings.organicLobes}
-                onChange={(e) =>
-                  onChange({ ...platformSettings, organicLobes: parseInt(e.target.value, 10) })
-                }
-                className="w-full accent-violet-600 cursor-pointer"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-medium text-slate-700">Irregularidad</span>
-                <span className="font-mono-tabular font-semibold text-slate-900">
-                  {Math.round(platformSettings.organicIrregularity * 100)}%
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0.04}
-                max={0.34}
-                step={0.02}
-                value={platformSettings.organicIrregularity}
-                onChange={(e) =>
-                  onChange({
-                    ...platformSettings,
-                    organicIrregularity: parseFloat(e.target.value),
-                  })
-                }
-                className="w-full accent-violet-600 cursor-pointer"
-              />
+              ))}
             </div>
           </div>
-        )}
-      </AccordionBlock>
-
-      {/* 2. Dimensiones paramétricas */}
-      <AccordionBlock title="Dimensiones" badge={unit}>
-        <div className="flex items-center justify-between gap-2">
-          <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-0.5">
-            {UNIT_OPTIONS.map((u) => (
-              <button
-                key={u}
-                type="button"
-                onClick={() => handleUnitChange(u)}
-                className={`rounded-md px-2.5 py-1 text-[11px] font-mono-tabular font-semibold cursor-pointer ${
-                  unit === u
-                    ? 'bg-white text-slate-950 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-950'
-                }`}
-              >
-                {u}
-              </button>
-            ))}
-          </div>
-
-          {shapeDesc.usesIndependentDepth && (
-            <button
-              type="button"
-              onClick={() =>
-                onChange({
-                  ...platformSettings,
-                  lockAspectRatio: !platformSettings.lockAspectRatio,
-                })
-              }
-              title="Bloquear proporción Ancho / Profundidad"
-              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-medium cursor-pointer ${
-                platformSettings.lockAspectRatio
-                  ? 'border-violet-600 bg-violet-50 text-violet-900'
-                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              {platformSettings.lockAspectRatio ? (
-                <Link2 className="h-3 w-3" />
-              ) : (
-                <Link2Off className="h-3 w-3" />
-              )}
-              Proporción
-            </button>
-          )}
         </div>
 
         <div className="space-y-2.5">
-          {/* Width / Diameter */}
+          {/* Primary Span: Diameter / Side / Width */}
           <div className="space-y-1">
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="font-medium text-slate-700">
-                {shapeDesc.usesIndependentDepth ? 'Ancho (X)' : 'Diámetro / Lado'}
-              </span>
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-700">{primaryDimLabel}</span>
               <div className="flex items-center gap-1">
                 <input
                   type="number"
+                  aria-label={primaryDimLabel}
                   step={spanStep}
                   min={spanMin}
                   max={spanMax}
                   value={platformSettings.width}
                   onChange={(e) => handleWidthChange(parseFloat(e.target.value))}
-                  className="w-20 rounded border border-slate-200 bg-white px-2 py-0.5 text-right font-mono-tabular text-[11px]"
+                  className="w-16 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-right font-mono-tabular text-[11px] focus:outline-none focus:ring-2 focus:ring-violet-600"
                 />
-                <span className="w-5 font-mono-tabular text-[10px] text-slate-500">{unit}</span>
+                <span className="w-5 font-mono-tabular text-[10px] text-slate-400">{unit}</span>
               </div>
             </div>
             <input
               type="range"
+              aria-label={`Deslizador ${primaryDimLabel}`}
               min={spanMin}
               max={spanMax}
               step={spanStep}
@@ -604,26 +530,28 @@ export default function PlatformInspectorSection({
             />
           </div>
 
-          {/* Independent Depth */}
+          {/* Independent Depth ONLY for Ellipse / Rect / Rounded / Triangle / Organic */}
           {shapeDesc.usesIndependentDepth && (
             <div className="space-y-1">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-medium text-slate-700">Profundidad (Z)</span>
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-slate-700">Profundidad</span>
                 <div className="flex items-center gap-1">
                   <input
                     type="number"
+                    aria-label="Profundidad"
                     step={spanStep}
                     min={spanMin}
                     max={spanMax}
                     value={platformSettings.depth}
                     onChange={(e) => handleDepthChange(parseFloat(e.target.value))}
-                    className="w-20 rounded border border-slate-200 bg-white px-2 py-0.5 text-right font-mono-tabular text-[11px]"
+                    className="w-16 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-right font-mono-tabular text-[11px] focus:outline-none focus:ring-2 focus:ring-violet-600"
                   />
-                  <span className="w-5 font-mono-tabular text-[10px] text-slate-500">{unit}</span>
+                  <span className="w-5 font-mono-tabular text-[10px] text-slate-400">{unit}</span>
                 </div>
               </div>
               <input
                 type="range"
+                aria-label="Deslizador Profundidad"
                 min={spanMin}
                 max={spanMax}
                 step={spanStep}
@@ -634,13 +562,14 @@ export default function PlatformInspectorSection({
             </div>
           )}
 
-          {/* Thickness / Height */}
+          {/* Thickness (All Shapes) */}
           <div className="space-y-1">
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="font-medium text-slate-700">Espesor / Altura</span>
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-700">Espesor</span>
               <div className="flex items-center gap-1">
                 <input
                   type="number"
+                  aria-label="Espesor"
                   step={thickStep}
                   min={thickMin}
                   max={thickMax}
@@ -654,13 +583,14 @@ export default function PlatformInspectorSection({
                       });
                     }
                   }}
-                  className="w-20 rounded border border-slate-200 bg-white px-2 py-0.5 text-right font-mono-tabular text-[11px]"
+                  className="w-16 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-right font-mono-tabular text-[11px] focus:outline-none focus:ring-2 focus:ring-violet-600"
                 />
-                <span className="w-5 font-mono-tabular text-[10px] text-slate-500">{unit}</span>
+                <span className="w-5 font-mono-tabular text-[10px] text-slate-400">{unit}</span>
               </div>
             </div>
             <input
               type="range"
+              aria-label="Deslizador Espesor"
               min={thickMin}
               max={thickMax}
               step={thickStep}
@@ -671,201 +601,133 @@ export default function PlatformInspectorSection({
               className="w-full accent-violet-600 cursor-pointer"
             />
           </div>
-        </div>
-      </AccordionBlock>
 
-      {/* 3. Posición & Rotación */}
-      <AccordionBlock title="Posición y rotación" defaultOpen={false}>
-        <div className="grid grid-cols-2 gap-2">
-          <label className="space-y-1">
-            <span className="block text-[10px] font-medium text-slate-600">Posición X ({unit})</span>
-            <input
-              type="number"
-              step={spanStep}
-              min={offsetMin}
-              max={offsetMax}
-              value={platformSettings.posX}
-              onChange={(e) => {
-                const v = parseFloat(e.target.value);
-                if (Number.isFinite(v)) {
-                  onChange({ ...platformSettings, posX: Math.max(offsetMin, Math.min(offsetMax, v)) });
+          {/* Conditional Corner Radius ONLY for Rounded Rect */}
+          {shapeDesc.usesCornerRadius && (
+            <div className="space-y-1 pt-0.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-slate-700">Radio de esquina</span>
+                <div className="flex items-center gap-1">
+                  <input
+                    type="number"
+                    aria-label="Radio de esquina"
+                    step={spanStep}
+                    min={0}
+                    max={cornerMax}
+                    value={platformSettings.cornerRadius}
+                    onChange={(e) => {
+                      const v = parseFloat(e.target.value);
+                      if (Number.isFinite(v)) {
+                        onChange({
+                          ...platformSettings,
+                          cornerRadius: Math.max(0, Math.min(cornerMax, v)),
+                        });
+                      }
+                    }}
+                    className="w-16 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-right font-mono-tabular text-[11px] focus:outline-none focus:ring-2 focus:ring-violet-600"
+                  />
+                  <span className="w-5 font-mono-tabular text-[10px] text-slate-400">{unit}</span>
+                </div>
+              </div>
+              <input
+                type="range"
+                aria-label="Deslizador Radio de esquina"
+                min={0}
+                max={cornerMax}
+                step={spanStep * 0.5}
+                value={Math.min(platformSettings.cornerRadius, cornerMax)}
+                onChange={(e) =>
+                  onChange({ ...platformSettings, cornerRadius: parseFloat(e.target.value) })
                 }
-              }}
-              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono-tabular text-[11px]"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="block text-[10px] font-medium text-slate-600">Posición Z ({unit})</span>
-            <input
-              type="number"
-              step={spanStep}
-              min={offsetMin}
-              max={offsetMax}
-              value={platformSettings.posZ}
-              onChange={(e) => {
-                const v = parseFloat(e.target.value);
-                if (Number.isFinite(v)) {
-                  onChange({ ...platformSettings, posZ: Math.max(offsetMin, Math.min(offsetMax, v)) });
-                }
-              }}
-              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono-tabular text-[11px]"
-            />
-          </label>
-        </div>
+                className="w-full accent-violet-600 cursor-pointer"
+              />
+            </div>
+          )}
 
-        <div className="space-y-1">
-          <div className="flex items-center justify-between text-[11px]">
-            <span className="font-medium text-slate-700">Elevación Y</span>
-            <span className="font-mono-tabular font-semibold text-slate-900">
-              {platformSettings.elevation} {unit}
-            </span>
-          </div>
-          <input
-            type="range"
-            min={0}
-            max={fromSceneMeters(1.2, unit)}
-            step={thickStep}
-            value={Math.max(0, platformSettings.elevation)}
-            onChange={(e) =>
-              onChange({ ...platformSettings, elevation: parseFloat(e.target.value) })
-            }
-            className="w-full accent-violet-600 cursor-pointer"
-          />
-        </div>
+          {/* Conditional Organic Curvature & Irregularity ONLY for Organic */}
+          {shapeDesc.usesOrganicControls && (
+            <div className="space-y-2 pt-0.5">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-slate-700">Curvatura</span>
+                  <span className="font-mono-tabular text-[11px] text-slate-500">
+                    {platformSettings.organicLobes} lóbulos
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Curvatura lóbulos"
+                  min={3}
+                  max={8}
+                  step={1}
+                  value={platformSettings.organicLobes}
+                  onChange={(e) =>
+                    onChange({ ...platformSettings, organicLobes: parseInt(e.target.value, 10) })
+                  }
+                  className="w-full accent-violet-600 cursor-pointer"
+                />
+              </div>
 
-        <div className="space-y-1">
-          <div className="flex items-center justify-between text-[11px]">
-            <span className="font-medium text-slate-700">Rotación Y</span>
-            <span className="font-mono-tabular font-semibold text-slate-900">
-              {platformSettings.rotationDeg}°
-            </span>
-          </div>
-          <input
-            type="range"
-            min={-180}
-            max={180}
-            step={5}
-            value={platformSettings.rotationDeg}
-            onChange={(e) =>
-              onChange({ ...platformSettings, rotationDeg: parseInt(e.target.value, 10) })
-            }
-            className="w-full accent-violet-600 cursor-pointer"
-          />
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-slate-700">Irregularidad</span>
+                  <span className="font-mono-tabular text-[11px] text-slate-500">
+                    {Math.round(platformSettings.organicIrregularity * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Irregularidad orgánica"
+                  min={0.04}
+                  max={0.34}
+                  step={0.02}
+                  value={platformSettings.organicIrregularity}
+                  onChange={(e) =>
+                    onChange({
+                      ...platformSettings,
+                      organicIrregularity: parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full accent-violet-600 cursor-pointer"
+                />
+              </div>
+            </div>
+          )}
         </div>
+      </section>
 
-        <label className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 cursor-pointer">
-          <span className="text-[11px] font-medium text-slate-800">
-            Apoyar modelo sobre la plataforma
+      {/* LEVEL 2: Superficie / Materialidad */}
+      <section className="space-y-2.5 border-t border-slate-200/80 pt-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-slate-500">
+            Superficie
+          </h3>
+          <span className="font-mono-tabular text-[10px] text-slate-500 truncate max-w-[140px]">
+            {platformSettings.mode === 'solid'
+              ? platformSettings.color.toUpperCase()
+              : platformSettings.mode === 'material'
+                ? activeMaterial?.name
+                : platformSettings.customTextureName || 'Mi imagen'}
           </span>
-          <input
-            type="checkbox"
-            checked={alignToBase}
-            onChange={(e) => onAlignToBaseChange(e.target.checked)}
-            className="accent-violet-600 rounded"
-          />
-        </label>
-      </AccordionBlock>
-
-      {/* 4. Materialidad de plataforma */}
-      <AccordionBlock title="Materialidad" badge={platformSettings.mode === 'solid' ? 'Color' : platformSettings.mode === 'material' ? activeMaterial?.name : 'Textura'}>
-        <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-0.5">
-          {SURFACE_MODES.map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              onClick={() => onChange({ ...platformSettings, visible: true, mode: m.id })}
-              className={`rounded-md px-1.5 py-1.5 text-[10px] font-medium transition-colors cursor-pointer ${
-                platformSettings.mode === m.id
-                  ? 'bg-white text-slate-950 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-950'
-              }`}
-            >
-              {m.label}
-            </button>
-          ))}
         </div>
+
+        <SurfaceModeSelector
+          mode={platformSettings.mode}
+          onChange={(m) => onChange({ ...platformSettings, visible: true, mode: m })}
+        />
 
         {/* SOLID COLOR */}
         {platformSettings.mode === 'solid' && (
-          <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-2.5">
-            <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700">
-                <Palette className="h-3.5 w-3.5 text-violet-600" />
-                Color base
-              </span>
-              <input
-                type="color"
-                value={platformSettings.color}
-                onChange={(e) => applyHex(e.target.value)}
-                className="h-6 w-8 cursor-pointer rounded border border-slate-200 p-0"
-              />
-            </div>
-
-            <div className="grid grid-cols-6 gap-1.5">
-              {FLOOR_COLOR_PRESETS.map((preset) => {
-                const selected =
-                  platformSettings.color.toLowerCase() === preset.hex.toLowerCase();
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    title={preset.label}
-                    onClick={() => applyHex(preset.hex)}
-                    className={`h-6 w-full rounded-md border transition-transform cursor-pointer ${
-                      selected
-                        ? 'ring-2 ring-violet-600 ring-offset-1 border-white scale-105'
-                        : 'border-slate-300/80 hover:scale-105'
-                    }`}
-                    style={{ backgroundColor: preset.hex }}
-                  />
-                );
-              })}
-            </div>
-
-            <div className="grid grid-cols-4 gap-1.5 pt-1">
-              <label className="col-span-2 space-y-0.5">
-                <span className="block text-[9px] font-medium text-slate-500">HEX</span>
-                <input
-                  type="text"
-                  value={hexDraft}
-                  onChange={(e) => handleHexInput(e.target.value)}
-                  className="w-full rounded border border-slate-200 px-2 py-1 font-mono-tabular text-[11px]"
-                />
-              </label>
-              {(['r', 'g'] as const).map((ch) => (
-                <label key={ch} className="space-y-0.5">
-                  <span className="block text-[9px] font-medium uppercase text-slate-500">{ch}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={255}
-                    value={rgbDraft[ch]}
-                    onChange={(e) => handleRgbInput(ch, e.target.value)}
-                    className="w-full rounded border border-slate-200 px-1.5 py-1 font-mono-tabular text-[11px]"
-                  />
-                </label>
-              ))}
-            </div>
-            <div className="grid grid-cols-4 gap-1.5">
-              <div className="col-span-3 flex items-center text-[10px] text-rose-600">
-                {hexError || rgbError}
-              </div>
-              <label className="space-y-0.5">
-                <span className="block text-[9px] font-medium text-slate-500">B</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={255}
-                  value={rgbDraft.b}
-                  onChange={(e) => handleRgbInput('b', e.target.value)}
-                  className="w-full rounded border border-slate-200 px-1.5 py-1 font-mono-tabular text-[11px]"
-                />
-              </label>
-            </div>
-          </div>
+          <ColorSwatchSelector
+            color={platformSettings.color}
+            presets={FLOOR_COLOR_PRESETS}
+            onColorChange={applyHex}
+            labelPrefix="Color base"
+            idPrefix="platform-color"
+          />
         )}
 
-        {/* MATERIAL PRESETS */}
+        {/* MATERIAL PRESETS (Visual-first thumbnails, no paragraphs) */}
         {platformSettings.mode === 'material' && (
           <div className="grid grid-cols-2 gap-2">
             {FLOOR_MATERIALS.map((mat) => {
@@ -887,21 +749,26 @@ export default function PlatformInspectorSection({
                       repeatY: Math.max(1, Math.round(mat.defaultRepeatY * 0.45)),
                     })
                   }
-                  className={`group overflow-hidden rounded-xl border text-left transition-all cursor-pointer ${
+                  className={`group relative overflow-hidden rounded-xl border text-left transition-all duration-150 cursor-pointer ${
                     selected
                       ? 'border-violet-600 ring-1 ring-violet-600 bg-violet-50/40'
                       : 'border-slate-200 bg-white hover:border-slate-300'
                   }`}
                 >
-                  <div className="h-16 w-full overflow-hidden bg-slate-100">
+                  <div className="relative h-16 w-full overflow-hidden bg-slate-100">
                     <img
                       src={mat.texturePath}
                       alt={mat.name}
-                      className="h-full w-full object-cover group-hover:scale-105 transition-transform"
+                      className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-200"
                     />
+                    {selected && (
+                      <span className="absolute top-1.5 right-1.5 flex h-5 w-5 items-center justify-center rounded-md bg-violet-600 text-white shadow-xs">
+                        <Check className="h-3 w-3" />
+                      </span>
+                    )}
                   </div>
-                  <div className="p-1.5">
-                    <div className="truncate text-[11px] font-semibold text-slate-900">
+                  <div className="px-2 py-1.5">
+                    <div className="truncate text-[11px] font-medium text-slate-900">
                       {mat.name}
                     </div>
                   </div>
@@ -925,51 +792,140 @@ export default function PlatformInspectorSection({
               className={`rounded-xl border border-dashed p-3 text-center transition-colors cursor-pointer ${
                 isDragOver
                   ? 'border-violet-600 bg-violet-50'
-                  : 'border-slate-300 bg-slate-50/60 hover:bg-slate-50'
+                  : 'border-slate-300 bg-[#FAF9F6] hover:bg-slate-100/70'
               }`}
             >
-              <Upload className="mx-auto mb-1 h-4 w-4 text-violet-600" />
-              <div className="text-[11px] font-medium text-slate-800">
-                {isUploadingCustomPlatform
-                  ? 'Subiendo textura...'
-                  : 'Subir textura PNG / JPG / WEBP'}
-              </div>
-              {hasPendingLocalCustomPlatform && (
-                <div className="mt-1 text-[10px] text-amber-700">
-                  Pendiente de guardar en nube al publicar o guardar borrador
-                </div>
+              {isValidatingFile ? (
+                <Loader2 className="mx-auto mb-1 h-4 w-4 animate-spin text-violet-600" />
+              ) : (
+                <Upload className="mx-auto mb-1 h-4 w-4 text-violet-600" />
               )}
+              <div className="text-[11px] font-medium text-slate-800">
+                {isValidatingFile
+                  ? 'Validando imagen...'
+                  : isUploadingCustomPlatform
+                    ? `Subiendo ${customPlatformUploadPercent}%`
+                    : 'Subir imagen PNG / JPG / WEBP'}
+              </div>
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".png,.jpg,.jpeg,.webp"
+                accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
                 onChange={handleFileInput}
                 className="hidden"
               />
             </div>
 
+            {stagedFile && (
+              <div className="rounded-xl border border-violet-300 bg-violet-50/60 p-2.5 space-y-2">
+                <div className="flex items-center gap-2.5">
+                  <img
+                    src={stagedFile.previewUrl}
+                    alt={stagedFile.file.name}
+                    className="h-11 w-11 rounded-lg object-cover border border-violet-200 shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[11px] font-semibold text-slate-950">
+                      {stagedFile.file.name}
+                    </div>
+                    <div className="font-mono-tabular text-[10px] text-slate-500">
+                      {stagedFile.width}×{stagedFile.height} px · {formatBytes(stagedFile.file.size)}
+                    </div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isUploadingCustomPlatform}
+                    onClick={() => void confirmStagedPlatformFile()}
+                    className="inline-flex items-center justify-center gap-1 rounded-lg bg-violet-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-violet-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    {isUploadingCustomPlatform ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Check className="h-3 w-3" />
+                    )}
+                    Aplicar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isUploadingCustomPlatform}
+                    onClick={clearStagedFile}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {isUploadingCustomPlatform && (
+              <div className="rounded-lg border border-violet-200 bg-violet-50 p-2 space-y-1">
+                <div className="flex items-center justify-between text-[10px] font-medium text-violet-900">
+                  <span>Aplicando textura...</span>
+                  <span className="font-mono-tabular">{customPlatformUploadPercent}%</span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-violet-200">
+                  <div
+                    className="h-full bg-violet-600 transition-all"
+                    style={{ width: `${Math.max(10, customPlatformUploadPercent)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
             {onOpenWebSearch && (
               <button
                 type="button"
                 onClick={onOpenWebSearch}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50/70 px-3 py-1.5 text-[11px] font-medium text-violet-900 hover:bg-violet-100 cursor-pointer"
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-medium text-slate-700 hover:border-violet-300 hover:bg-violet-50 hover:text-violet-900 cursor-pointer"
               >
                 <Globe className="h-3.5 w-3.5 text-violet-600" />
-                Buscar texturas para plataforma en la web
+                Buscar texturas en la web
               </button>
+            )}
+
+            {surfaceStatus && (surfaceStatus.status === 'loading' || surfaceStatus.status === 'loaded') && (
+              <div className="flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-[11px] font-medium text-violet-900">
+                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                <span>Aplicando material...</span>
+              </div>
+            )}
+
+            {surfaceStatus?.status === 'applied' && platformSettings.customTextureUrl && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-medium text-emerald-800">
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <Check className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">Material aplicado</span>
+                </span>
+                {canRestorePrevious && onRestorePrevious && (
+                  <button
+                    type="button"
+                    onClick={onRestorePrevious}
+                    className="shrink-0 text-[10px] font-semibold underline hover:text-emerald-950 cursor-pointer"
+                  >
+                    Deshacer
+                  </button>
+                )}
+              </div>
             )}
 
             {platformSettings.customTextureUrl && (
               <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <img
-                    src={platformSettings.customTextureUrl}
+                    src={getRenderableImageUrl(platformSettings.customTextureUrl)}
                     alt={platformSettings.customTextureName || 'Textura'}
-                    className="h-9 w-9 rounded object-cover border border-slate-200 shrink-0"
+                    className="h-8 w-8 rounded object-cover border border-slate-200 shrink-0"
                   />
-                  <span className="truncate text-[11px] font-medium text-slate-800">
-                    {platformSettings.customTextureName || 'Textura personalizada'}
-                  </span>
+                  <div className="min-w-0">
+                    <div className="truncate text-[11px] font-medium text-slate-800">
+                      {platformSettings.customTextureName || 'Textura personalizada'}
+                    </div>
+                    {hasPendingLocalCustomPlatform && (
+                      <div className="text-[10px] text-amber-700">Local</div>
+                    )}
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -984,8 +940,8 @@ export default function PlatformInspectorSection({
 
             {galleryImages.length > 0 && (
               <div className="space-y-1.5">
-                <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                  Elegir de MY GALLERY
+                <span className="block text-[10px] font-semibold uppercase tracking-[0.06em] text-slate-400">
+                  Mi galería
                 </span>
                 <div className="grid grid-cols-4 gap-1.5">
                   {galleryImages.slice(0, 8).map((img) => {
@@ -994,16 +950,20 @@ export default function PlatformInspectorSection({
                       <button
                         key={img.id}
                         type="button"
-                        onClick={() =>
-                          onChange({
-                            ...platformSettings,
-                            visible: true,
-                            mode: 'custom',
-                            customTextureUrl: img.downloadUrl,
-                            customTextureName: img.fileName,
-                            customTextureStoragePath: img.storagePath,
-                          })
-                        }
+                        onClick={() => {
+                          if (onAssignGalleryImage) {
+                            void onAssignGalleryImage(img, 'platform');
+                          } else {
+                            onChange({
+                              ...platformSettings,
+                              visible: true,
+                              mode: 'custom',
+                              customTextureUrl: img.downloadUrl,
+                              customTextureName: img.fileName,
+                              customTextureStoragePath: img.storagePath,
+                            });
+                          }
+                        }}
                         title={img.fileName}
                         className={`h-11 overflow-hidden rounded-lg border cursor-pointer ${
                           active
@@ -1012,7 +972,7 @@ export default function PlatformInspectorSection({
                         }`}
                       >
                         <img
-                          src={img.downloadUrl}
+                          src={getRenderableImageUrl(img.downloadUrl)}
                           alt={img.fileName}
                           className="h-full w-full object-cover"
                         />
@@ -1024,23 +984,158 @@ export default function PlatformInspectorSection({
             )}
 
             {(fileError || platformTextureError) && (
-              <div className="flex items-start gap-1.5 rounded-lg border border-rose-200 bg-rose-50 p-2 text-[10px] text-rose-700">
-                <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                <span>{fileError || platformTextureError}</span>
+              <div className="flex items-start justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 p-2 text-[11px] text-rose-700">
+                <span className="flex items-start gap-1.5">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                  <span>{fileError || platformTextureError}</span>
+                </span>
+                {canRestorePrevious && onRestorePrevious && (
+                  <button
+                    type="button"
+                    onClick={onRestorePrevious}
+                    className="shrink-0 font-semibold underline hover:text-rose-900 cursor-pointer"
+                  >
+                    Restaurar
+                  </button>
+                )}
               </div>
             )}
           </div>
         )}
+      </section>
 
-        {/* UV MAPPING CONTROLS */}
+      {/* LEVEL 4 / PROGRESSIVE DISCLOSURE: Propiedades avanzadas */}
+      <AdvancedAccordion
+        title="Posición y bordes"
+        summary={PLATFORM_EDGE_STYLES.find((e) => e.id === platformSettings.edgeStyle)?.label}
+        icon={<Move className="h-3.5 w-3.5" />}
+      >
+        <div className="space-y-1.5">
+          <span className="block text-[11px] font-medium text-slate-600">Bordes</span>
+          <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-0.5">
+            {PLATFORM_EDGE_STYLES.map((st) => {
+              const active = platformSettings.edgeStyle === st.id;
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => onChange({ ...platformSettings, edgeStyle: st.id })}
+                  className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-white text-slate-950 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-950'
+                  }`}
+                >
+                  {st.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <label className="space-y-1">
+            <span className="block text-[10px] font-medium text-slate-500">Posición X ({unit})</span>
+            <input
+              type="number"
+              step={spanStep}
+              min={offsetMin}
+              max={offsetMax}
+              value={platformSettings.posX}
+              onChange={(e) => {
+                const v = parseFloat(e.target.value);
+                if (Number.isFinite(v)) {
+                  onChange({ ...platformSettings, posX: Math.max(offsetMin, Math.min(offsetMax, v)) });
+                }
+              }}
+              className="w-full rounded-md border border-slate-200 bg-white px-2 py-1 font-mono-tabular text-[11px]"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="block text-[10px] font-medium text-slate-500">Posición Z ({unit})</span>
+            <input
+              type="number"
+              step={spanStep}
+              min={offsetMin}
+              max={offsetMax}
+              value={platformSettings.posZ}
+              onChange={(e) => {
+                const v = parseFloat(e.target.value);
+                if (Number.isFinite(v)) {
+                  onChange({ ...platformSettings, posZ: Math.max(offsetMin, Math.min(offsetMax, v)) });
+                }
+              }}
+              className="w-full rounded-md border border-slate-200 bg-white px-2 py-1 font-mono-tabular text-[11px]"
+            />
+          </label>
+        </div>
+
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-slate-600">Elevación Y</span>
+            <span className="font-mono-tabular text-slate-700">
+              {platformSettings.elevation} {unit}
+            </span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={fromSceneMeters(1.2, unit)}
+            step={thickStep}
+            value={Math.max(0, platformSettings.elevation)}
+            onChange={(e) =>
+              onChange({ ...platformSettings, elevation: parseFloat(e.target.value) })
+            }
+            className="w-full accent-violet-600 cursor-pointer"
+          />
+        </div>
+
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-slate-600">Rotación Y</span>
+            <span className="font-mono-tabular text-slate-700">
+              {platformSettings.rotationDeg}°
+            </span>
+          </div>
+          <input
+            type="range"
+            min={-180}
+            max={180}
+            step={5}
+            value={platformSettings.rotationDeg}
+            onChange={(e) =>
+              onChange({ ...platformSettings, rotationDeg: parseInt(e.target.value, 10) })
+            }
+            className="w-full accent-violet-600 cursor-pointer"
+          />
+        </div>
+
+        <label className="flex items-center justify-between rounded-lg border border-slate-200 bg-[#FAF9F6] px-2.5 py-2 cursor-pointer">
+          <span className="text-[11px] font-medium text-slate-700">
+            Apoyar modelo sobre plataforma
+          </span>
+          <input
+            type="checkbox"
+            checked={alignToBase}
+            onChange={(e) => onAlignToBaseChange(e.target.checked)}
+            className="accent-violet-600 rounded"
+          />
+        </label>
+      </AdvancedAccordion>
+
+      <AdvancedAccordion
+        title="Propiedades avanzadas"
+        summary={`Rug ${Math.round(platformSettings.roughness * 100)}%`}
+        icon={<SlidersHorizontal className="h-3.5 w-3.5" />}
+      >
         {showUvControls && (
-          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2.5">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-800">
+          <div className="space-y-2.5 pb-2.5 border-b border-slate-100">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
               <Layers className="h-3.5 w-3.5 text-violet-600" />
-              <span>Mapeo de textura</span>
+              <span>Mapeo UV</span>
             </div>
 
-            <div className="grid grid-cols-3 gap-1 rounded-lg bg-white p-0.5 border border-slate-200">
+            <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-0.5">
               {FIT_OPTIONS.map((f) => (
                 <button
                   key={f.id}
@@ -1048,7 +1143,7 @@ export default function PlatformInspectorSection({
                   onClick={() => onChange({ ...platformSettings, textureFit: f.id })}
                   className={`rounded-md py-1 text-[10px] font-medium cursor-pointer ${
                     platformSettings.textureFit === f.id
-                      ? 'bg-slate-900 text-white'
+                      ? 'bg-white text-slate-950 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-950'
                   }`}
                 >
@@ -1060,7 +1155,7 @@ export default function PlatformInspectorSection({
             <div className="space-y-1">
               <div className="flex items-center justify-between text-[11px]">
                 <span className="text-slate-600">Escala</span>
-                <span className="font-mono-tabular font-semibold">
+                <span className="font-mono-tabular text-slate-700">
                   {platformSettings.textureScale.toFixed(1)}×
                 </span>
               </div>
@@ -1080,7 +1175,7 @@ export default function PlatformInspectorSection({
             {platformSettings.textureFit === 'repeat' && (
               <div className="grid grid-cols-2 gap-2">
                 <label className="space-y-1">
-                  <span className="block text-[10px] text-slate-600">Repetir X</span>
+                  <span className="block text-[10px] text-slate-500">Rep X</span>
                   <input
                     type="number"
                     min={1}
@@ -1092,11 +1187,11 @@ export default function PlatformInspectorSection({
                         repeatX: Math.max(1, Math.min(20, parseInt(e.target.value, 10) || 1)),
                       })
                     }
-                    className="w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono-tabular text-[11px]"
+                    className="w-full rounded-md border border-slate-200 bg-white px-2 py-1 font-mono-tabular text-[11px]"
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="block text-[10px] text-slate-600">Repetir Y</span>
+                  <span className="block text-[10px] text-slate-500">Rep Y</span>
                   <input
                     type="number"
                     min={1}
@@ -1108,7 +1203,7 @@ export default function PlatformInspectorSection({
                         repeatY: Math.max(1, Math.min(20, parseInt(e.target.value, 10) || 1)),
                       })
                     }
-                    className="w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono-tabular text-[11px]"
+                    className="w-full rounded-md border border-slate-200 bg-white px-2 py-1 font-mono-tabular text-[11px]"
                   />
                 </label>
               </div>
@@ -1117,7 +1212,7 @@ export default function PlatformInspectorSection({
             <div className="space-y-1">
               <div className="flex items-center justify-between text-[11px]">
                 <span className="text-slate-600">Rotación UV</span>
-                <span className="font-mono-tabular font-semibold">
+                <span className="font-mono-tabular text-slate-700">
                   {platformSettings.textureRotationDeg}°
                 </span>
               </div>
@@ -1139,17 +1234,11 @@ export default function PlatformInspectorSection({
           </div>
         )}
 
-        {/* PBR FINISH & SHADOWS */}
-        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2.5">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-800">
-            <Sliders className="h-3.5 w-3.5 text-violet-600" />
-            <span>Acabado físico</span>
-          </div>
-
+        <div className="space-y-2">
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[11px]">
               <span className="text-slate-600">Rugosidad</span>
-              <span className="font-mono-tabular font-semibold">
+              <span className="font-mono-tabular text-slate-700">
                 {Math.round(platformSettings.roughness * 100)}%
               </span>
             </div>
@@ -1169,7 +1258,7 @@ export default function PlatformInspectorSection({
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[11px]">
               <span className="text-slate-600">Metalidad</span>
-              <span className="font-mono-tabular font-semibold">
+              <span className="font-mono-tabular text-slate-700">
                 {Math.round(platformSettings.metalness * 100)}%
               </span>
             </div>
@@ -1188,8 +1277,8 @@ export default function PlatformInspectorSection({
 
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[11px]">
-              <span className="text-slate-600">Reflectividad</span>
-              <span className="font-mono-tabular font-semibold">
+              <span className="text-slate-600">Brillo / Reflectividad</span>
+              <span className="font-mono-tabular text-slate-700">
                 {Math.round(platformSettings.reflectivity * 100)}%
               </span>
             </div>
@@ -1206,7 +1295,7 @@ export default function PlatformInspectorSection({
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 pt-1">
+          <div className="flex flex-wrap items-center gap-4 pt-1">
             <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
@@ -1231,12 +1320,7 @@ export default function PlatformInspectorSection({
             </label>
           </div>
         </div>
-      </AccordionBlock>
-
-      <div className="flex items-center gap-1.5 rounded-lg bg-slate-50 px-2.5 py-2 text-[10px] text-slate-500 border border-slate-200/80">
-        <Sparkles className="h-3 w-3 text-violet-600 shrink-0" />
-        <span>Geometría independiente del modelo; se guarda con tu proyecto.</span>
-      </div>
+      </AdvancedAccordion>
     </div>
   );
 }

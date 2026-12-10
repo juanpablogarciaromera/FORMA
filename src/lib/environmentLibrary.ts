@@ -7,7 +7,12 @@ import {
   type SceneCategory,
   type WallMaterialCategory,
 } from '../types/model3d';
-import type { FloorColorPreset, FloorUvTransformResult } from './floorMaterials';
+import {
+  validateCustomFloorImageFile,
+  verifyRasterImageMagicBytes,
+  type FloorColorPreset,
+  type FloorUvTransformResult,
+} from './floorMaterials';
 
 export const WALL_COLOR_PRESETS: readonly FloorColorPreset[] = [
   { id: 'blanco_puro', label: 'Blanco puro', hex: '#ffffff' },
@@ -349,20 +354,65 @@ export function computeSurfaceUvTransform(
 
 export async function readImageDimensions(
   file: File,
-): Promise<{ width: number; height: number }> {
-  return new Promise((resolve) => {
+): Promise<{ width: number; height: number; detectedMime: 'image/png' | 'image/jpeg' | 'image/webp' }> {
+  const syncError = validateCustomFloorImageFile(file);
+  if (syncError) {
+    throw new Error(syncError);
+  }
+  const detectedMime = await verifyRasterImageMagicBytes(file, file.name);
+
+  return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file);
     const img = new Image();
-    img.onload = () => {
-      const w = Math.max(1, img.naturalWidth || img.width || 1024);
-      const h = Math.max(1, img.naturalHeight || img.height || 1024);
+    let settled = false;
+
+    const cleanup = () => {
       URL.revokeObjectURL(objectUrl);
-      resolve({ width: w, height: h });
+    };
+
+    img.onload = () => {
+      if (settled) return;
+      settled = true;
+      const w = img.naturalWidth || img.width;
+      const h = img.naturalHeight || img.height;
+      cleanup();
+      if (!w || !h) {
+        reject(new Error(`No se pudo decodificar la imagen "${file.name}".`));
+        return;
+      }
+      resolve({ width: w, height: h, detectedMime });
     };
     img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      resolve({ width: 1024, height: 1024 });
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(
+        new Error(
+          `El archivo "${file.name}" está dañado o no puede decodificarse como imagen PNG/JPG/WEBP.`,
+        ),
+      );
     };
     img.src = objectUrl;
   });
+}
+
+/**
+ * Resolves external HTTPS URLs through FORMA's CORS-safe image proxy when needed
+ * so WebGL TextureLoader and <img> elements never fail with CORS/ORB blocks.
+ */
+export function getRenderableImageUrl(rawUrl: string): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (
+    trimmed.startsWith('blob:') ||
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith('/') ||
+    /^https:\/\/(firebasestorage\.googleapis\.com|storage\.googleapis\.com)\//i.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return `/api/image-proxy?url=${encodeURIComponent(trimmed)}`;
+  }
+  return trimmed;
 }

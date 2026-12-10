@@ -1,6 +1,8 @@
 import {
   Box,
+  BrickWall,
   Camera,
+  ChevronRight,
   CircleDot,
   FileText,
   FolderHeart,
@@ -11,6 +13,7 @@ import {
   Rocket,
   Sun,
 } from 'lucide-react';
+import type { UploadGalleryMetadata } from '../lib/projectStorage';
 import type {
   CameraSettings,
   EnvironmentCombinationPreset,
@@ -28,6 +31,8 @@ import type {
   PublicationStatus,
   SceneBackdropSettings,
   SourceUnit,
+  SurfaceTextureStatus,
+  UploadGalleryResult,
   ViewerSettings,
   WallSettings,
 } from '../types/model3d';
@@ -39,6 +44,7 @@ import EditorScenePanel from './EditorScenePanel';
 import type { ModelWorldBoundsSnapshot } from './FormaViewport3D';
 import PlatformInspectorSection from './PlatformInspectorSection';
 import type { InspectorNodeId } from './ProjectHierarchyPanel';
+import { InfoTooltip } from './ui/InspectorPrimitives';
 
 interface RightInspectorPanelProps {
   selectedNode: InspectorNodeId;
@@ -73,11 +79,12 @@ interface RightInspectorPanelProps {
   // Platform 3D
   platformSettings: PlatformSettings;
   onPlatformChange: (next: PlatformSettings) => void;
-  onSelectCustomPlatformFile: (file: File) => void;
+  onSelectCustomPlatformFile: (file: File) => Promise<void>;
   onRemoveCustomPlatform: () => void;
   onGetModelWorldBounds: () => ModelWorldBoundsSnapshot | null;
   platformTextureError: string | null;
   isUploadingCustomPlatform: boolean;
+  customPlatformUploadPercent: number;
   hasPendingLocalCustomPlatform: boolean;
 
   // Environment Studio
@@ -88,6 +95,9 @@ interface RightInspectorPanelProps {
   sceneBackdropSettings: SceneBackdropSettings;
   galleryImages: PersonalGalleryImage[];
   savedPresets: EnvironmentCombinationPreset[];
+  surfaceStatuses: Record<EnvironmentSurfaceTarget, SurfaceTextureStatus>;
+  canRestoreSurface: Record<EnvironmentSurfaceTarget, boolean>;
+  onRestorePreviousSurface: (surface: EnvironmentSurfaceTarget) => void;
   isUploadingCustomFloor: boolean;
   customFloorUploadPercent: number;
   floorTextureError: string | null;
@@ -101,9 +111,13 @@ interface RightInspectorPanelProps {
   onWallChange: (next: WallSettings) => void;
   onSceneBackdropChange: (next: SceneBackdropSettings) => void;
   onResetAllEnvironment: () => void;
-  onSelectCustomFloorFile: (file: File) => void;
+  onSelectCustomFloorFile: (file: File) => Promise<void>;
   onRemoveCustomFloor: () => void;
-  onUploadGalleryFiles: (files: File[], initialTarget?: EnvironmentSurfaceTarget) => Promise<void>;
+  onUploadGalleryFiles: (
+    files: File[],
+    initialTarget?: EnvironmentSurfaceTarget,
+    metadata?: UploadGalleryMetadata,
+  ) => Promise<UploadGalleryResult>;
   onAssignGalleryImage: (image: PersonalGalleryImage, target: EnvironmentSurfaceTarget) => Promise<void>;
   onDeleteGalleryImage: (image: PersonalGalleryImage) => Promise<void>;
   onApplyPreset: (preset: EnvironmentCombinationPreset) => void;
@@ -145,9 +159,11 @@ interface RightInspectorPanelProps {
   description: string;
   documentation: string;
   isPublic: boolean;
+  publishedIsPublic: boolean;
   shareId: string | null;
   publicationStatus: PublicationStatus;
   publishedVersion: number;
+  justPublished: boolean;
   isPublishing: boolean;
   publishError: string | null;
   nonEmptyFoldersCount: number;
@@ -158,59 +174,60 @@ interface RightInspectorPanelProps {
   onDescriptionChange: (val: string) => void;
   onDocumentationChange: (val: string) => void;
   onIsPublicChange: (val: boolean) => void;
+  onDismissJustPublished?: () => void;
   onPublish: () => Promise<void>;
   onOpenVisitorPreview: () => void;
   onOpenLiveVisitorRoute: (shareId: string) => void;
 }
 
-const NODE_META: Record<InspectorNodeId, { title: string; subtitle: string }> = {
+const NODE_META: Record<InspectorNodeId, { title: string; tip: string }> = {
   model: {
     title: 'Modelo 3D y orientación',
-    subtitle: 'Archivo activo, perfil Blender Z-Up y escala',
+    tip: 'Archivo activo, perfil Blender Z-Up, escala y encuadre inicial.',
   },
   platform: {
     title: 'Plataforma 3D',
-    subtitle: 'Geometría paramétrica de piso y dimensiones',
+    tip: 'Base geométrica paramétrica debajo de tu modelo.',
   },
   floor: {
-    title: 'Entorno · Suelo general',
-    subtitle: 'Plano horizontal independiente del estudio',
+    title: 'Suelo del estudio',
+    tip: 'Plano horizontal general y receptor de sombras.',
   },
   wall: {
-    title: 'Entorno · Pared',
-    subtitle: 'Superficie vertical y desenfoque selectivo',
+    title: 'Pared del estudio',
+    tip: 'Superficie vertical trasera con desenfoque opcional.',
   },
   scene: {
-    title: 'Entorno · Escenarios',
-    subtitle: 'Ambientes fotográficos y combinaciones rápidas',
+    title: 'Escenarios',
+    tip: 'Ambientes fotográficos y presets combinados.',
   },
   gallery: {
     title: 'Mi galería',
-    subtitle: 'Biblioteca personal para piso, plataforma, pared o escena',
+    tip: 'Imágenes reutilizables en plataforma, piso, pared o escena.',
   },
   web: {
     title: 'Buscador web',
-    subtitle: 'Texturas PBR de pisos y escenarios fotográficos en línea',
+    tip: 'Texturas de pisos y fondos libres listos para aplicar en el visor.',
   },
   camera: {
     title: 'Cámara y fondo',
-    subtitle: 'Encuadre inicial para visitantes y grilla',
+    tip: 'Encuadre inicial para visitantes, grilla y color de fondo.',
   },
   lighting: {
-    title: 'Iluminación y estudio',
-    subtitle: 'Luz principal, relleno, reflejos IBL y sombras',
+    title: 'Iluminación',
+    tip: 'Fuentes de luz, reflejos IBL, sombras y exposición.',
   },
   materials: {
-    title: 'Materiales y acabados',
-    subtitle: 'Preservación del modelo original y superficies',
+    title: 'Materiales',
+    tip: 'Acabados del modelo y accesos directos a las superficies.',
   },
   documentation: {
     title: 'Documentación',
-    subtitle: 'Carpetas, láminas PDF, renders y memorias',
+    tip: 'Carpetas, láminas PDF, renders y notas para visitantes.',
   },
   publish: {
-    title: 'Publicación y enlace',
-    subtitle: 'Metadatos y enlace permanente de presentación',
+    title: 'Publicar proyecto',
+    tip: 'Metadatos de presentación y enlace público permanente.',
   },
 };
 
@@ -256,29 +273,27 @@ export default function RightInspectorPanel(props: RightInspectorPanelProps) {
 
   return (
     <div className="flex h-full flex-col bg-white text-slate-900">
-      {/* Inspector Contextual Header */}
-      <div className="flex items-start justify-between gap-2 border-b border-slate-200 px-3.5 py-2.5 shrink-0">
-        <div className="flex items-start gap-2 min-w-0">
-          <div className="mt-0.5 shrink-0">{renderNodeIcon()}</div>
-          <div className="min-w-0">
-            <h2 className="font-display text-xs font-semibold text-slate-950 truncate">
-              {meta.title}
-            </h2>
-            <p className="text-[10px] text-slate-500 truncate">{meta.subtitle}</p>
-          </div>
+      {/* Level 1 Inspector Header */}
+      <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3.5 py-2.5 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="shrink-0">{renderNodeIcon()}</span>
+          <h2 className="font-display text-sm font-semibold text-slate-950 truncate">
+            {meta.title}
+          </h2>
+          <InfoTooltip text={meta.tip} align="left" />
         </div>
         <button
           type="button"
           onClick={onCollapsePanel}
           title="Ocultar inspector"
-          className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-900 shrink-0 cursor-pointer"
+          className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-900 shrink-0 cursor-pointer"
         >
           <PanelRightClose className="h-3.5 w-3.5" />
         </button>
       </div>
 
       {/* Contextual Inspector Body */}
-      <div className="flex-1 overflow-y-auto px-3.5 py-3.5">
+      <div className="flex-1 overflow-y-auto px-3.5 py-3.5 forma-scroll">
         {selectedNode === 'platform' && (
           <PlatformInspectorSection
             platformSettings={props.platformSettings}
@@ -293,7 +308,12 @@ export default function RightInspectorPanel(props: RightInspectorPanelProps) {
             galleryImages={props.galleryImages}
             platformTextureError={props.platformTextureError}
             isUploadingCustomPlatform={props.isUploadingCustomPlatform}
+            customPlatformUploadPercent={props.customPlatformUploadPercent}
             hasPendingLocalCustomPlatform={props.hasPendingLocalCustomPlatform}
+            surfaceStatus={props.surfaceStatuses.platform}
+            canRestorePrevious={props.canRestoreSurface.platform}
+            onRestorePrevious={() => props.onRestorePreviousSurface('platform')}
+            onAssignGalleryImage={(img) => props.onAssignGalleryImage(img, 'platform')}
             onOpenWebSearch={() => {
               props.onEnvironmentTabChange('web');
               onSelectNode('web');
@@ -348,6 +368,9 @@ export default function RightInspectorPanel(props: RightInspectorPanelProps) {
             onTabChange={props.onEnvironmentTabChange}
             galleryImages={props.galleryImages}
             savedPresets={props.savedPresets}
+            surfaceStatuses={props.surfaceStatuses}
+            canRestoreSurface={props.canRestoreSurface}
+            onRestorePreviousSurface={props.onRestorePreviousSurface}
             isAuthenticated={props.isAuthenticated}
             isUploadingCustomFloor={props.isUploadingCustomFloor}
             customFloorUploadPercent={props.customFloorUploadPercent}
@@ -376,11 +399,12 @@ export default function RightInspectorPanel(props: RightInspectorPanelProps) {
 
         {selectedNode === 'materials' && (
           <div className="space-y-4 text-xs text-slate-800">
-            <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2">
+            {/* Level 2: Model Material Summary / Visual STL Selector */}
+            <section className="space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="font-display text-xs font-semibold text-slate-950">
-                  Materiales del modelo
-                </span>
+                <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-slate-500">
+                  Modelo activo
+                </h3>
                 {props.stats && (
                   <span className="font-mono-tabular text-[11px] font-semibold text-violet-700">
                     {props.stats.format.toUpperCase()}
@@ -389,23 +413,21 @@ export default function RightInspectorPanel(props: RightInspectorPanelProps) {
               </div>
 
               {props.stats?.format === 'stl' ? (
-                <div className="space-y-2.5 pt-1">
-                  <p className="text-[11px] text-slate-600 leading-relaxed">
-                    Elegí el acabado visual del STL o conservá sus colores de vértices originales.
-                  </p>
-                  <div className="flex flex-wrap items-center gap-1.5">
+                <div className="rounded-xl border border-slate-200 bg-[#FAF9F6] p-3 space-y-2.5">
+                  <div className="text-xs font-medium text-slate-700">Acabado STL</div>
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() =>
                         props.onTransformChange({ ...props.transformSettings, stlColor: '' })
                       }
-                      className={`rounded-md border px-2 py-1 text-[11px] font-medium cursor-pointer ${
+                      className={`rounded-md border px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
                         !props.transformSettings.stlColor
                           ? 'border-slate-900 bg-slate-900 text-white'
                           : 'border-slate-200 bg-white text-slate-700'
                       }`}
                     >
-                      {props.stats.stlHasColors ? 'Vértices' : 'Gris neutro'}
+                      {props.stats.stlHasColors ? 'Vértices' : 'Neutro'}
                     </button>
                     {STL_SWATCHES.map((sw) => (
                       <button
@@ -415,16 +437,17 @@ export default function RightInspectorPanel(props: RightInspectorPanelProps) {
                         onClick={() =>
                           props.onTransformChange({ ...props.transformSettings, stlColor: sw.hex })
                         }
-                        className={`h-6 w-6 rounded-md border cursor-pointer ${
+                        className={`h-6 w-6 rounded-full border transition-transform cursor-pointer ${
                           props.transformSettings.stlColor.toLowerCase() === sw.hex
-                            ? 'ring-2 ring-violet-600 border-white'
-                            : 'border-slate-300'
+                            ? 'scale-110 ring-2 ring-violet-600 border-white'
+                            : 'border-slate-300 hover:scale-105'
                         }`}
                         style={{ backgroundColor: sw.hex }}
                       />
                     ))}
                     <input
                       type="color"
+                      aria-label="Color STL personalizado"
                       value={props.transformSettings.stlColor || '#9ca3af'}
                       onChange={(e) =>
                         props.onTransformChange({
@@ -432,83 +455,122 @@ export default function RightInspectorPanel(props: RightInspectorPanelProps) {
                           stlColor: e.target.value,
                         })
                       }
-                      className="h-6 w-7 cursor-pointer rounded border border-slate-200 p-0"
+                      className="h-6 w-6 cursor-pointer rounded border border-slate-200 p-0"
                     />
                   </div>
                 </div>
               ) : (
-                <div className="space-y-2 pt-1 text-[11px] text-slate-600 leading-relaxed">
+                <div className="rounded-xl border border-slate-200 bg-[#FAF9F6] p-3 space-y-2">
                   {props.stats ? (
-                    <>
-                      <p>
-                        FORMA preserva intactos los materiales, texturas y mapas normales
-                        originales de archivos <strong>{props.stats.format.toUpperCase()}</strong>{' '}
-                        ({props.stats.meshCount} mallas).
-                      </p>
-                      <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 bg-white p-2 font-mono-tabular text-[11px]">
-                        <div>
-                          <span className="text-slate-400">Mallas:</span>{' '}
-                          <span className="font-semibold text-slate-900">
-                            {props.stats.meshCount}
-                          </span>
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="text-xs font-semibold text-slate-900">
+                          Materiales preservados
                         </div>
-                        <div>
-                          <span className="text-slate-400">Triángulos:</span>{' '}
-                          <span className="font-semibold text-slate-900">
-                            {props.stats.triangleCount.toLocaleString('es-ES')}
-                          </span>
+                        <div className="font-mono-tabular text-[11px] text-slate-500">
+                          {props.stats.meshCount} mallas ·{' '}
+                          {props.stats.triangleCount.toLocaleString('es-ES')} triángulos
                         </div>
                       </div>
-                    </>
+                      <InfoTooltip text="Texturas, PBR y mapas normales originales del archivo se mantienen intactos." />
+                    </div>
                   ) : (
-                    <p>Cargá un modelo 3D para inspeccionar su estructura y acabados.</p>
+                    <div className="text-[11px] text-slate-500">
+                      Cargá un modelo 3D para inspeccionar sus materiales.
+                    </div>
                   )}
                 </div>
               )}
-            </div>
+            </section>
 
-            <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5">
-              <div className="font-display text-xs font-semibold text-slate-950">
+            {/* Level 2: Visual Presentation Surface Cards */}
+            <section className="space-y-2.5 border-t border-slate-200/80 pt-3">
+              <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-slate-500">
                 Superficies de presentación
-              </div>
-              <p className="text-[11px] text-slate-500">
-                Editá los materiales físicos de la plataforma, piso y pared del estudio.
-              </p>
-              <div className="grid grid-cols-1 gap-1.5">
+              </h3>
+
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => onSelectNode('platform')}
-                  className="flex items-center justify-between rounded-lg border border-violet-200 bg-violet-50/70 px-3 py-2 text-left text-[11px] font-medium text-violet-950 hover:bg-violet-100 cursor-pointer"
+                  className="group flex flex-col justify-between rounded-xl border border-violet-200 bg-violet-50/50 p-2.5 text-left hover:border-violet-400 hover:bg-violet-50 transition-colors cursor-pointer"
                 >
-                  <span>Material y geometría de Plataforma 3D</span>
-                  <span className="font-mono-tabular text-[10px] text-violet-700">Editar →</span>
+                  <div className="flex items-center justify-between">
+                    <CircleDot className="h-4 w-4 text-violet-600" />
+                    <span
+                      className="h-4 w-4 rounded-full border border-slate-300"
+                      style={{ backgroundColor: props.platformSettings.color }}
+                    />
+                  </div>
+                  <div className="mt-2.5 flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-950">Plataforma</span>
+                    <ChevronRight className="h-3.5 w-3.5 text-violet-600" />
+                  </div>
                 </button>
+
                 <button
                   type="button"
-                  onClick={() => onSelectNode('floor')}
-                  className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-left text-[11px] font-medium text-slate-800 hover:bg-slate-100 cursor-pointer"
+                  onClick={() => {
+                    props.onEnvironmentTabChange('floor');
+                    onSelectNode('floor');
+                  }}
+                  className="group flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-2.5 text-left hover:border-slate-300 hover:bg-slate-50 transition-colors cursor-pointer"
                 >
-                  <span>Suelo general (Floor)</span>
-                  <span className="font-mono-tabular text-[10px] text-slate-500">Editar →</span>
+                  <div className="flex items-center justify-between">
+                    <Layers className="h-4 w-4 text-slate-600" />
+                    <span
+                      className="h-4 w-4 rounded-full border border-slate-300"
+                      style={{ backgroundColor: props.floorSettings.color }}
+                    />
+                  </div>
+                  <div className="mt-2.5 flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-900">Suelo</span>
+                    <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                  </div>
                 </button>
+
                 <button
                   type="button"
-                  onClick={() => onSelectNode('wall')}
-                  className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-left text-[11px] font-medium text-slate-800 hover:bg-slate-100 cursor-pointer"
+                  onClick={() => {
+                    props.onEnvironmentTabChange('wall');
+                    onSelectNode('wall');
+                  }}
+                  className="group flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-2.5 text-left hover:border-slate-300 hover:bg-slate-50 transition-colors cursor-pointer"
                 >
-                  <span>Pared de estudio (Wall)</span>
-                  <span className="font-mono-tabular text-[10px] text-slate-500">Editar →</span>
+                  <div className="flex items-center justify-between">
+                    <BrickWall className="h-4 w-4 text-slate-600" />
+                    <span
+                      className="h-4 w-4 rounded-full border border-slate-300"
+                      style={{ backgroundColor: props.wallSettings.color }}
+                    />
+                  </div>
+                  <div className="mt-2.5 flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-900">Pared</span>
+                    <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                  </div>
                 </button>
+
                 <button
                   type="button"
-                  onClick={() => onSelectNode('gallery')}
-                  className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-left text-[11px] font-medium text-slate-800 hover:bg-slate-100 cursor-pointer"
+                  onClick={() => {
+                    props.onEnvironmentTabChange('gallery');
+                    onSelectNode('gallery');
+                  }}
+                  className="group flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-2.5 text-left hover:border-slate-300 hover:bg-slate-50 transition-colors cursor-pointer"
                 >
-                  <span>Mi galería de texturas ({props.galleryImages.length})</span>
-                  <span className="font-mono-tabular text-[10px] text-slate-500">Abrir →</span>
+                  <div className="flex items-center justify-between">
+                    <FolderHeart className="h-4 w-4 text-slate-600" />
+                    <span className="font-mono-tabular text-[10px] font-semibold text-slate-500">
+                      {props.galleryImages.length}
+                    </span>
+                  </div>
+                  <div className="mt-2.5 flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-900">Mi galería</span>
+                    <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                  </div>
                 </button>
               </div>
-            </div>
+            </section>
           </div>
         )}
 
@@ -544,9 +606,11 @@ export default function RightInspectorPanel(props: RightInspectorPanelProps) {
             description={props.description}
             documentation={props.documentation}
             isPublic={props.isPublic}
+            publishedIsPublic={props.publishedIsPublic}
             shareId={props.shareId}
             publicationStatus={props.publicationStatus}
             publishedVersion={props.publishedVersion}
+            justPublished={props.justPublished}
             hasLoadedModel={Boolean(props.stats)}
             isAuthenticated={props.isAuthenticated}
             isPublishing={props.isPublishing}
@@ -559,6 +623,7 @@ export default function RightInspectorPanel(props: RightInspectorPanelProps) {
             onDescriptionChange={props.onDescriptionChange}
             onDocumentationChange={props.onDocumentationChange}
             onIsPublicChange={props.onIsPublicChange}
+            onDismissJustPublished={props.onDismissJustPublished}
             onSignIn={props.onSignIn}
             onPublish={props.onPublish}
             onOpenVisitorPreview={props.onOpenVisitorPreview}

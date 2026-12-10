@@ -94,12 +94,12 @@ function TreeRow({
 }: TreeRowProps) {
   return (
     <div
-      className={`group flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-xs transition-colors ${
-        depth === 1 ? 'pl-2' : 'pl-6'
+      className={`group flex min-h-[34px] lg:min-h-[30px] items-center justify-between gap-1 rounded-lg px-2 py-1 text-xs transition-colors duration-150 ${
+        depth === 1 ? 'pl-2' : 'pl-5'
       } ${
         selected
-          ? 'bg-violet-50 text-violet-950 font-semibold'
-          : 'text-slate-700 hover:bg-slate-100/80 hover:text-slate-950'
+          ? 'bg-violet-50 text-violet-950 font-semibold ring-1 ring-violet-200/70'
+          : 'text-slate-700 hover:bg-[#F4F3EF] hover:text-slate-950'
       }`}
     >
       <button
@@ -108,7 +108,7 @@ function TreeRow({
         className="flex flex-1 items-center gap-2 min-w-0 text-left cursor-pointer"
       >
         <span
-          className={`shrink-0 ${
+          className={`shrink-0 transition-colors ${
             selected ? 'text-violet-600' : 'text-slate-400 group-hover:text-slate-700'
           }`}
         >
@@ -134,11 +134,12 @@ function TreeRow({
               e.stopPropagation();
               onToggleVisible();
             }}
-            title={visible ? 'Ocultar elemento' : 'Mostrar elemento'}
-            className={`p-1 rounded transition-colors cursor-pointer ${
+            title={visible ? 'Ocultar' : 'Mostrar'}
+            aria-label={visible ? `Ocultar ${label}` : `Mostrar ${label}`}
+            className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer ${
               visible
-                ? 'text-slate-400 hover:text-slate-900 opacity-75 group-hover:opacity-100'
-                : 'text-slate-300 hover:text-slate-700'
+                ? 'text-slate-400 hover:bg-white hover:text-slate-900 opacity-75 group-hover:opacity-100'
+                : 'text-amber-500 bg-amber-50/70 hover:text-amber-700'
             }`}
           >
             {visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
@@ -192,9 +193,9 @@ export default function ProjectHierarchyPanel({
         : 'bg-slate-300';
 
   return (
-    <div className="flex h-full flex-col bg-white text-slate-800 select-none">
+    <div className="flex h-full flex-col bg-[#FAF9F6]/65 text-slate-800 select-none">
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2.5 shrink-0">
+      <div className="flex items-center justify-between border-b border-slate-200/80 bg-white px-3 py-2.5 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <Layers className="h-3.5 w-3.5 text-violet-600 shrink-0" />
           <span className="font-display text-xs font-semibold tracking-tight text-slate-950 truncate">
@@ -212,23 +213,23 @@ export default function ProjectHierarchyPanel({
       </div>
 
       {/* Search */}
-      <div className="border-b border-slate-100 px-2.5 py-2 shrink-0">
+      <div className="border-b border-slate-200/60 bg-white/80 px-2.5 py-2 shrink-0">
         <div className="relative">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar en escena..."
-            className="w-full rounded-lg border border-slate-200 bg-slate-50/70 pl-8 pr-2.5 py-1.5 text-[11px] text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-violet-600"
+            placeholder="Filtrar estructura..."
+            className="w-full rounded-lg border border-slate-200 bg-[#FAF9F6] pl-8 pr-2.5 py-1.5 text-[11px] text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-violet-600"
           />
         </div>
       </div>
 
       {/* Hierarchy Tree */}
-      <div className="flex-1 overflow-y-auto px-2 py-2.5 space-y-2">
+      <div className="flex-1 overflow-y-auto forma-scroll px-2 py-2.5 space-y-2.5">
         {/* Project Root Summary */}
-        <div className="px-2 py-1 text-[11px] font-semibold text-slate-950 truncate">
+        <div className="px-2 py-0.5 text-[11px] font-semibold text-slate-900 truncate">
           {projectTitle || 'Proyecto sin título'}
         </div>
 
@@ -249,7 +250,7 @@ export default function ProjectHierarchyPanel({
           <button
             type="button"
             onClick={() => setOpenGroups((s) => ({ ...s, scene: !s.scene }))}
-            className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-900 cursor-pointer"
+            className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-slate-400 hover:text-slate-800 cursor-pointer"
           >
             {openGroups.scene ? (
               <ChevronDown className="h-3 w-3" />

@@ -43,6 +43,7 @@ import {
 import {
   computeSurfaceUvTransform,
   getPhotoSceneById,
+  getRenderableImageUrl,
   getWallMaterialById,
 } from '../lib/environmentLibrary';
 import {
@@ -72,6 +73,7 @@ import {
   type SceneBackdropSettings,
   type SourceUnit,
   type StudioBackdrop,
+  type SurfaceTextureStatus,
   type ViewerSettings,
   type WallSettings,
 } from '../types/model3d';
@@ -120,6 +122,10 @@ interface FormaViewport3DProps {
   onPlatformTextureError?: (message: string | null) => void;
   onWallTextureError?: (message: string | null) => void;
   onSceneBackdropError?: (message: string | null) => void;
+  onFloorTextureStatus?: (status: SurfaceTextureStatus) => void;
+  onPlatformTextureStatus?: (status: SurfaceTextureStatus) => void;
+  onWallTextureStatus?: (status: SurfaceTextureStatus) => void;
+  onSceneBackdropStatus?: (status: SurfaceTextureStatus) => void;
   onCameraMove?: (cam: CameraSettings) => void;
   onGridToggle?: (visible: boolean) => void;
   onModelBoundsChange?: (bounds: ModelWorldBoundsSnapshot | null) => void;
@@ -200,6 +206,10 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
       onPlatformTextureError,
       onWallTextureError,
       onSceneBackdropError,
+      onFloorTextureStatus,
+      onPlatformTextureStatus,
+      onWallTextureStatus,
+      onSceneBackdropStatus,
       onCameraMove,
       onGridToggle,
       onModelBoundsChange,
@@ -215,6 +225,7 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
   ) {
     const rootRef = useRef<HTMLDivElement | null>(null);
     const mountRef = useRef<HTMLDivElement | null>(null);
+    const sceneBackdropImgRef = useRef<HTMLImageElement | null>(null);
 
     const [internalShowGrid, setInternalShowGrid] = useState(true);
     const [wireframe, setWireframe] = useState(false);
@@ -267,6 +278,9 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
       }
       return '';
     })();
+    const renderableSceneImageUrl = resolvedSceneImageUrl
+      ? getRenderableImageUrl(resolvedSceneImageUrl)
+      : '';
     const hasActivePhotoBackdrop = Boolean(activeSceneBackdrop.visible && resolvedSceneImageUrl);
     const hasActivePhotoBackdropRef = useRef<boolean>(hasActivePhotoBackdrop);
     hasActivePhotoBackdropRef.current = hasActivePhotoBackdrop;
@@ -279,6 +293,16 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
     onWallTextureErrorRef.current = onWallTextureError;
     const onSceneBackdropErrorRef = useRef(onSceneBackdropError);
     onSceneBackdropErrorRef.current = onSceneBackdropError;
+
+    const onFloorTextureStatusRef = useRef(onFloorTextureStatus);
+    onFloorTextureStatusRef.current = onFloorTextureStatus;
+    const onPlatformTextureStatusRef = useRef(onPlatformTextureStatus);
+    onPlatformTextureStatusRef.current = onPlatformTextureStatus;
+    const onWallTextureStatusRef = useRef(onWallTextureStatus);
+    onWallTextureStatusRef.current = onWallTextureStatus;
+    const onSceneBackdropStatusRef = useRef(onSceneBackdropStatus);
+    onSceneBackdropStatusRef.current = onSceneBackdropStatus;
+
     const activeCameraRef = useRef<CameraSettings | undefined>(cameraSettings);
     activeCameraRef.current = cameraSettings;
 
@@ -334,7 +358,7 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
       currentEnvPreset: EnvironmentPreset | null;
       mixer: THREE.AnimationMixer | null;
       isSoftwareGl: boolean;
-      requestRender: () => void;
+      requestRender: (onFrameRendered?: () => void) => void;
       transitionActive: boolean;
       targetCamPos: THREE.Vector3;
       targetLookAt: THREE.Vector3;
@@ -674,6 +698,7 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
       let renderDirty = false;
       let lastTime = performance.now();
       let disposed = false;
+      const postRenderQueue: Array<() => void> = [];
 
       const afterDraw = (cb: () => void) => {
         const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -699,8 +724,11 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
       const targetCamPos = new THREE.Vector3(3.2, 2.2, 3.6);
       const targetLookAt = new THREE.Vector3(0, 0.6, 0);
 
-      const requestRender = () => {
+      const requestRender = (onFrameRendered?: () => void) => {
         if (disposed) return;
+        if (onFrameRendered) {
+          postRenderQueue.push(onFrameRendered);
+        }
         if (renderBusy) {
           renderDirty = true;
           return;
@@ -710,6 +738,7 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
         frameId = requestAnimationFrame((now) => {
           if (disposed) return;
           renderDirty = false;
+          const callbacksToFlush = postRenderQueue.splice(0, postRenderQueue.length);
           const delta = Math.min((now - lastTime) / 1000, 0.1);
           lastTime = now;
 
@@ -792,7 +821,14 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
 
           const done = () => {
             renderBusy = false;
-            if (renderDirty || needsAnotherFrame) {
+            callbacksToFlush.forEach((fn) => {
+              try {
+                fn();
+              } catch {
+                // Ignore status listener error
+              }
+            });
+            if (renderDirty || needsAnotherFrame || postRenderQueue.length > 0) {
               requestRender();
             }
           };
@@ -967,6 +1003,14 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
         tex.needsUpdate = true;
       };
 
+      const TEXTURE_LOAD_ERROR_MSG =
+        'No se pudo cargar esta imagen. Comprobá su disponibilidad o seleccioná otra.';
+
+      const hasValidTexImage = (tex: THREE.Texture): boolean => {
+        const img = tex.image as { width?: number; height?: number } | undefined;
+        return Boolean(img && typeof img.width === 'number' && img.width > 0 && typeof img.height === 'number' && img.height > 0);
+      };
+
       const applyFloorSettings = (settings: FloorSettings, shadowsActive: boolean) => {
         const api = sceneRef.current;
         if (!api) return;
@@ -981,6 +1025,7 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
 
         if (!settings.visible || settings.mode === 'solid') {
           onFloorTextureErrorRef.current?.(null);
+          onFloorTextureStatusRef.current?.({ status: 'idle', targetUrl: '' });
           api.floorMaterial.map = null;
           api.floorMaterial.color.set(settings.color || '#e5e7eb');
           api.floorMaterial.needsUpdate = true;
@@ -1003,6 +1048,7 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
 
         if (!targetUrl) {
           onFloorTextureErrorRef.current?.(null);
+          onFloorTextureStatusRef.current?.({ status: 'idle', targetUrl: '' });
           api.floorMaterial.map = null;
           api.floorMaterial.color.set(fallbackHex);
           api.floorMaterial.needsUpdate = true;
@@ -1011,30 +1057,58 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
         }
 
         // Fast path: reuse already loaded GPU texture when adjusting sliders/UVs
-        if (api.floorTexture && api.floorTextureUrl === targetUrl) {
+        if (api.floorTexture && api.floorTextureUrl === targetUrl && hasValidTexImage(api.floorTexture)) {
           onFloorTextureErrorRef.current?.(null);
+          onFloorTextureStatusRef.current?.({ status: 'loaded', targetUrl });
           applyFloorTextureUv(api.floorTexture, settings);
           api.floorMaterial.map = api.floorTexture;
           api.floorMaterial.color.setHex(0xffffff);
           api.floorMaterial.needsUpdate = true;
-          requestRender();
+          requestRender(() => {
+            if (!disposed) {
+              onFloorTextureStatusRef.current?.({ status: 'applied', targetUrl });
+            }
+          });
           return;
         }
 
-        // Load new texture URL asynchronously without blocking interaction
+        const loadUrl = getRenderableImageUrl(targetUrl);
         const token = ++api.floorRequestToken;
+        onFloorTextureStatusRef.current?.({ status: 'loading', targetUrl });
         if (!api.floorMaterial.map) {
           api.floorMaterial.color.set(fallbackHex);
         }
 
+        const handleFloorError = () => {
+          if (disposed || !sceneRef.current || sceneRef.current.floorRequestToken !== token) {
+            return;
+          }
+          onFloorTextureErrorRef.current?.(TEXTURE_LOAD_ERROR_MSG);
+          onFloorTextureStatusRef.current?.({
+            status: 'error',
+            targetUrl,
+            message: TEXTURE_LOAD_ERROR_MSG,
+          });
+          sceneRef.current.floorMaterial.map = null;
+          sceneRef.current.floorMaterial.color.set(fallbackHex);
+          sceneRef.current.floorMaterial.needsUpdate = true;
+          requestRender();
+        };
+
         api.textureLoader.load(
-          targetUrl,
+          loadUrl,
           (loadedTex) => {
             if (disposed || !sceneRef.current || sceneRef.current.floorRequestToken !== token) {
               loadedTex.dispose();
               return;
             }
+            if (!hasValidTexImage(loadedTex)) {
+              loadedTex.dispose();
+              handleFloorError();
+              return;
+            }
             onFloorTextureErrorRef.current?.(null);
+            onFloorTextureStatusRef.current?.({ status: 'loaded', targetUrl });
             applyFloorTextureUv(loadedTex, activeFloorRef.current);
 
             const prevTex = sceneRef.current.floorTexture;
@@ -1048,21 +1122,14 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
             if (prevTex && prevTex !== loadedTex) {
               prevTex.dispose();
             }
-            requestRender();
+            requestRender(() => {
+              if (!disposed && sceneRef.current && sceneRef.current.floorRequestToken === token) {
+                onFloorTextureStatusRef.current?.({ status: 'applied', targetUrl });
+              }
+            });
           },
           undefined,
-          () => {
-            if (disposed || !sceneRef.current || sceneRef.current.floorRequestToken !== token) {
-              return;
-            }
-            onFloorTextureErrorRef.current?.(
-              'No se pudo cargar la textura del piso en el visor WebGL. Verificá la imagen o los permisos CORS.',
-            );
-            sceneRef.current.floorMaterial.map = null;
-            sceneRef.current.floorMaterial.color.set(fallbackHex);
-            sceneRef.current.floorMaterial.needsUpdate = true;
-            requestRender();
-          },
+          handleFloorError,
         );
       };
 
@@ -1185,6 +1252,7 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
 
         if (!settings.visible || settings.mode === 'solid') {
           onPlatformTextureErrorRef.current?.(null);
+          onPlatformTextureStatusRef.current?.({ status: 'idle', targetUrl: '' });
           api.platformTopMat.map = null;
           api.platformSideMat.map = null;
           const solidHex = settings.color || '#ffffff';
@@ -1197,7 +1265,7 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
         }
 
         let targetUrl = '';
-        let fallbackHex = settings.color || '#ffffff';
+        let fallbackHex = settings.color || '#eae7e1';
 
         if (settings.mode === 'material') {
           const matDef = getFloorMaterialById(settings.materialId);
@@ -1211,6 +1279,7 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
 
         if (!targetUrl) {
           onPlatformTextureErrorRef.current?.(null);
+          onPlatformTextureStatusRef.current?.({ status: 'idle', targetUrl: '' });
           api.platformTopMat.map = null;
           api.platformSideMat.map = null;
           api.platformTopMat.color.set(fallbackHex);
@@ -1221,71 +1290,101 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
           return;
         }
 
-        if (api.platformTexture && api.platformSideTexture && api.platformTextureUrl === targetUrl) {
+        if (
+          api.platformTexture &&
+          api.platformTextureUrl === targetUrl &&
+          hasValidTexImage(api.platformTexture)
+        ) {
           onPlatformTextureErrorRef.current?.(null);
+          onPlatformTextureStatusRef.current?.({ status: 'loaded', targetUrl });
           applyPlatformTextureUv(api.platformTexture, settings, 'top');
-          applyPlatformTextureUv(api.platformSideTexture, settings, 'side');
           api.platformTopMat.map = api.platformTexture;
-          api.platformSideMat.map = api.platformSideTexture;
+          api.platformSideMat.map = null;
           api.platformTopMat.color.setHex(0xffffff);
-          api.platformSideMat.color.setHex(0xf1f5f9);
+          api.platformSideMat.color.set(fallbackHex).offsetHSL(0, 0, -0.06);
           api.platformTopMat.needsUpdate = true;
           api.platformSideMat.needsUpdate = true;
-          requestRender();
+          requestRender(() => {
+            if (!disposed) {
+              onPlatformTextureStatusRef.current?.({ status: 'applied', targetUrl });
+            }
+          });
           return;
         }
 
+        const loadUrl = getRenderableImageUrl(targetUrl);
         const token = ++api.platformRequestToken;
+        onPlatformTextureStatusRef.current?.({ status: 'loading', targetUrl });
         if (!api.platformTopMat.map) {
           api.platformTopMat.color.set(fallbackHex);
-          api.platformSideMat.color.set(fallbackHex).offsetHSL(0, 0, -0.04);
+          api.platformSideMat.color.set(fallbackHex).offsetHSL(0, 0, -0.06);
         }
 
+        const handlePlatformError = () => {
+          if (disposed || !sceneRef.current || sceneRef.current.platformRequestToken !== token) {
+            return;
+          }
+          onPlatformTextureErrorRef.current?.(TEXTURE_LOAD_ERROR_MSG);
+          onPlatformTextureStatusRef.current?.({
+            status: 'error',
+            targetUrl,
+            message: TEXTURE_LOAD_ERROR_MSG,
+          });
+          sceneRef.current.platformTopMat.map = null;
+          sceneRef.current.platformSideMat.map = null;
+          sceneRef.current.platformTopMat.color.set(fallbackHex);
+          sceneRef.current.platformSideMat.color.set(fallbackHex).offsetHSL(0, 0, -0.04);
+          sceneRef.current.platformTopMat.needsUpdate = true;
+          sceneRef.current.platformSideMat.needsUpdate = true;
+          requestRender();
+        };
+
         api.textureLoader.load(
-          targetUrl,
+          loadUrl,
           (loadedTex) => {
             if (disposed || !sceneRef.current || sceneRef.current.platformRequestToken !== token) {
               loadedTex.dispose();
               return;
             }
+            if (!hasValidTexImage(loadedTex)) {
+              loadedTex.dispose();
+              handlePlatformError();
+              return;
+            }
             onPlatformTextureErrorRef.current?.(null);
-            const sideClone = loadedTex.clone();
+            onPlatformTextureStatusRef.current?.({ status: 'loaded', targetUrl });
+
+            // Apply texture exclusively to top cap material, keeping side bevel clean and coordinated
             applyPlatformTextureUv(loadedTex, activePlatformRef.current, 'top');
-            applyPlatformTextureUv(sideClone, activePlatformRef.current, 'side');
 
             const prevTop = sceneRef.current.platformTexture;
             const prevSide = sceneRef.current.platformSideTexture;
             sceneRef.current.platformTexture = loadedTex;
-            sceneRef.current.platformSideTexture = sideClone;
+            sceneRef.current.platformSideTexture = null;
             sceneRef.current.platformTextureUrl = targetUrl;
 
             sceneRef.current.platformTopMat.map = loadedTex;
-            sceneRef.current.platformSideMat.map = sideClone;
+            sceneRef.current.platformSideMat.map = null;
             sceneRef.current.platformTopMat.color.setHex(0xffffff);
-            sceneRef.current.platformSideMat.color.setHex(0xf1f5f9);
+            sceneRef.current.platformSideMat.color.set(fallbackHex).offsetHSL(0, 0, -0.06);
             sceneRef.current.platformTopMat.needsUpdate = true;
             sceneRef.current.platformSideMat.needsUpdate = true;
 
             if (prevTop && prevTop !== loadedTex) prevTop.dispose();
-            if (prevSide && prevSide !== sideClone) prevSide.dispose();
-            requestRender();
+            if (prevSide) prevSide.dispose();
+
+            requestRender(() => {
+              if (
+                !disposed &&
+                sceneRef.current &&
+                sceneRef.current.platformRequestToken === token
+              ) {
+                onPlatformTextureStatusRef.current?.({ status: 'applied', targetUrl });
+              }
+            });
           },
           undefined,
-          () => {
-            if (disposed || !sceneRef.current || sceneRef.current.platformRequestToken !== token) {
-              return;
-            }
-            onPlatformTextureErrorRef.current?.(
-              'No se pudo cargar la textura de la plataforma en el visor WebGL.',
-            );
-            sceneRef.current.platformTopMat.map = null;
-            sceneRef.current.platformSideMat.map = null;
-            sceneRef.current.platformTopMat.color.set(fallbackHex);
-            sceneRef.current.platformSideMat.color.set(fallbackHex).offsetHSL(0, 0, -0.04);
-            sceneRef.current.platformTopMat.needsUpdate = true;
-            sceneRef.current.platformSideMat.needsUpdate = true;
-            requestRender();
-          },
+          handlePlatformError,
         );
       };
 
@@ -1327,6 +1426,7 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
 
         if (!settings.visible || settings.mode === 'solid') {
           onWallTextureErrorRef.current?.(null);
+          onWallTextureStatusRef.current?.({ status: 'idle', targetUrl: '' });
           api.wallMaterial.map = null;
           api.wallMaterial.color.set(settings.color || '#faf6f0');
           api.wallMaterial.needsUpdate = true;
@@ -1349,6 +1449,7 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
 
         if (!targetUrl) {
           onWallTextureErrorRef.current?.(null);
+          onWallTextureStatusRef.current?.({ status: 'idle', targetUrl: '' });
           api.wallMaterial.map = null;
           api.wallMaterial.color.set(fallbackHex);
           api.wallMaterial.needsUpdate = true;
@@ -1356,29 +1457,62 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
           return;
         }
 
-        if (api.wallTexture && api.wallTextureUrl === targetUrl) {
+        if (
+          api.wallTexture &&
+          api.wallTextureUrl === targetUrl &&
+          hasValidTexImage(api.wallTexture)
+        ) {
           onWallTextureErrorRef.current?.(null);
+          onWallTextureStatusRef.current?.({ status: 'loaded', targetUrl });
           applyWallTextureUv(api.wallTexture, settings);
           api.wallMaterial.map = api.wallTexture;
           api.wallMaterial.color.setHex(0xffffff);
           api.wallMaterial.needsUpdate = true;
-          requestRender();
+          requestRender(() => {
+            if (!disposed) {
+              onWallTextureStatusRef.current?.({ status: 'applied', targetUrl });
+            }
+          });
           return;
         }
 
+        const loadUrl = getRenderableImageUrl(targetUrl);
         const token = ++api.wallRequestToken;
+        onWallTextureStatusRef.current?.({ status: 'loading', targetUrl });
         if (!api.wallMaterial.map) {
           api.wallMaterial.color.set(fallbackHex);
         }
 
+        const handleWallError = () => {
+          if (disposed || !sceneRef.current || sceneRef.current.wallRequestToken !== token) {
+            return;
+          }
+          onWallTextureErrorRef.current?.(TEXTURE_LOAD_ERROR_MSG);
+          onWallTextureStatusRef.current?.({
+            status: 'error',
+            targetUrl,
+            message: TEXTURE_LOAD_ERROR_MSG,
+          });
+          sceneRef.current.wallMaterial.map = null;
+          sceneRef.current.wallMaterial.color.set(fallbackHex);
+          sceneRef.current.wallMaterial.needsUpdate = true;
+          requestRender();
+        };
+
         api.textureLoader.load(
-          targetUrl,
+          loadUrl,
           (loadedTex) => {
             if (disposed || !sceneRef.current || sceneRef.current.wallRequestToken !== token) {
               loadedTex.dispose();
               return;
             }
+            if (!hasValidTexImage(loadedTex)) {
+              loadedTex.dispose();
+              handleWallError();
+              return;
+            }
             onWallTextureErrorRef.current?.(null);
+            onWallTextureStatusRef.current?.({ status: 'loaded', targetUrl });
             applyWallTextureUv(loadedTex, activeWallRef.current);
 
             const prevTex = sceneRef.current.wallTexture;
@@ -1392,21 +1526,14 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
             if (prevTex && prevTex !== loadedTex) {
               prevTex.dispose();
             }
-            requestRender();
+            requestRender(() => {
+              if (!disposed && sceneRef.current && sceneRef.current.wallRequestToken === token) {
+                onWallTextureStatusRef.current?.({ status: 'applied', targetUrl });
+              }
+            });
           },
           undefined,
-          () => {
-            if (disposed || !sceneRef.current || sceneRef.current.wallRequestToken !== token) {
-              return;
-            }
-            onWallTextureErrorRef.current?.(
-              'No se pudo cargar la textura de la pared en el visor WebGL. Verificá la imagen o los permisos CORS.',
-            );
-            sceneRef.current.wallMaterial.map = null;
-            sceneRef.current.wallMaterial.color.set(fallbackHex);
-            sceneRef.current.wallMaterial.needsUpdate = true;
-            requestRender();
-          },
+          handleWallError,
         );
       };
 
@@ -1921,12 +2048,40 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
       activeLighting.keyCastShadows,
     ]);
 
-    // Sync transparent WebGL background when photographic scene backdrop toggles on/off
+    // Sync transparent WebGL background and emit verified status when photographic scene backdrop toggles or changes
     useEffect(() => {
       const api = sceneRef.current;
-      if (!api) return;
-      api.applyBackgroundHex(bgHex);
-    }, [hasActivePhotoBackdrop, resolvedSceneImageUrl, bgHex]);
+      if (api) {
+        api.applyBackgroundHex(bgHex);
+      }
+
+      if (!hasActivePhotoBackdrop || !resolvedSceneImageUrl) {
+        onSceneBackdropErrorRef.current?.(null);
+        onSceneBackdropStatusRef.current?.({ status: 'idle', targetUrl: '' });
+        return;
+      }
+
+      const imgEl = sceneBackdropImgRef.current;
+      if (imgEl && imgEl.complete && imgEl.naturalWidth > 0) {
+        onSceneBackdropErrorRef.current?.(null);
+        onSceneBackdropStatusRef.current?.({
+          status: 'loaded',
+          targetUrl: resolvedSceneImageUrl,
+        });
+        const raf = requestAnimationFrame(() => {
+          onSceneBackdropStatusRef.current?.({
+            status: 'applied',
+            targetUrl: resolvedSceneImageUrl,
+          });
+        });
+        return () => cancelAnimationFrame(raf);
+      }
+
+      onSceneBackdropStatusRef.current?.({
+        status: 'loading',
+        targetUrl: resolvedSceneImageUrl,
+      });
+    }, [hasActivePhotoBackdrop, resolvedSceneImageUrl, renderableSceneImageUrl, bgHex]);
 
     // Environment reflections (preset + intensity + rotation) & exposure/shadows
     useEffect(() => {
@@ -2093,22 +2248,52 @@ const FormaViewport3D = forwardRef<FormaViewportHandle, FormaViewport3DProps>(
     return (
       <div ref={rootRef} className="relative w-full h-full overflow-hidden select-none">
         {/* Independent Behind-Canvas Photographic Scene Backdrop Layer (blur applies ONLY here) */}
-        {hasActivePhotoBackdrop && resolvedSceneImageUrl && (
+        {hasActivePhotoBackdrop && renderableSceneImageUrl && (
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 z-0 overflow-hidden"
             style={{ backgroundColor: bgHex }}
           >
             <img
-              src={resolvedSceneImageUrl}
+              ref={sceneBackdropImgRef}
+              src={renderableSceneImageUrl}
               alt={activeSceneBackdrop.customImageName || 'Escenario fotográfico'}
               referrerPolicy="no-referrer"
-              onLoad={() => onSceneBackdropErrorRef.current?.(null)}
-              onError={() =>
-                onSceneBackdropErrorRef.current?.(
-                  'No se pudo cargar la imagen del escenario fotográfico.',
-                )
-              }
+              onLoad={(e) => {
+                const el = e.currentTarget;
+                if (!el.naturalWidth || !el.naturalHeight) {
+                  const errMsg =
+                    'No se pudo cargar esta imagen. Comprobá su disponibilidad o seleccioná otra.';
+                  onSceneBackdropErrorRef.current?.(errMsg);
+                  onSceneBackdropStatusRef.current?.({
+                    status: 'error',
+                    targetUrl: resolvedSceneImageUrl,
+                    message: errMsg,
+                  });
+                  return;
+                }
+                onSceneBackdropErrorRef.current?.(null);
+                onSceneBackdropStatusRef.current?.({
+                  status: 'loaded',
+                  targetUrl: resolvedSceneImageUrl,
+                });
+                requestAnimationFrame(() => {
+                  onSceneBackdropStatusRef.current?.({
+                    status: 'applied',
+                    targetUrl: resolvedSceneImageUrl,
+                  });
+                });
+              }}
+              onError={() => {
+                const errMsg =
+                  'No se pudo cargar esta imagen. Comprobá su disponibilidad o seleccioná otra.';
+                onSceneBackdropErrorRef.current?.(errMsg);
+                onSceneBackdropStatusRef.current?.({
+                  status: 'error',
+                  targetUrl: resolvedSceneImageUrl,
+                  message: errMsg,
+                });
+              }}
               className={
                 activeSceneBackdrop.imageFit === 'contain'
                   ? 'h-full w-full object-contain'

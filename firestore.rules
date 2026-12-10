@@ -307,7 +307,9 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'id', 'projectId', 'ownerId', 'fileName', 'storagePath', 'downloadUrl',
-        'mimeType', 'sizeBytes', 'width', 'height', 'usages', 'createdAt', 'updatedAt'
+        'mimeType', 'sizeBytes', 'width', 'height', 'usages',
+        'originKind', 'webSource', 'sourceUrl', 'author', 'license',
+        'createdAt', 'updatedAt'
       ])
       && isValidId(data.id)
       && data.id == imageId
@@ -323,6 +325,11 @@ service cloud.firestore {
       && data.width is int && data.width >= 1 && data.width <= 32768
       && data.height is int && data.height >= 1 && data.height <= 32768
       && isValidSurfaceUsageList(data.usages)
+      && (!('originKind' in data) || (data.originKind is string && data.originKind.size() <= 16 && data.originKind in ['local', 'web']))
+      && (!('webSource' in data) || (data.webSource is string && data.webSource.size() <= 64))
+      && (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 2048))
+      && (!('author' in data) || (data.author is string && data.author.size() <= 160))
+      && (!('license' in data) || (data.license is string && data.license.size() <= 80))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }

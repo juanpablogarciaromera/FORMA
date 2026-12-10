@@ -228,21 +228,26 @@ export async function uploadCustomFloorTexture(
     throw new Error('Iniciá sesión para subir la textura de piso personalizada a Storage.');
   }
 
+  const dims = await readImageDimensions(file);
   const safeName = file.name.replace(/[^a-zA-Z0-9._\-]/g, '_').slice(0, 120);
   const storagePath = `users/${user.uid}/projects/${projectId}/environment/floor/${Date.now().toString(36)}_${safeName}`;
-  const contentType = file.type || 'image/png';
+  const contentType = dims.detectedMime || file.type || 'image/png';
 
-  const downloadUrl = await uploadFileToStorage(storagePath, file, contentType, (loaded) => {
-    const pct = Math.min(99, Math.round((loaded / Math.max(1, file.size)) * 100));
-    onProgress?.(pct);
-  });
+  try {
+    const downloadUrl = await uploadFileToStorage(storagePath, file, contentType, (loaded) => {
+      const pct = Math.min(99, Math.round((loaded / Math.max(1, file.size)) * 100));
+      onProgress?.(pct);
+    });
 
-  onProgress?.(100);
-  return {
-    storagePath,
-    downloadUrl,
-    fileName: file.name.slice(0, 160),
-  };
+    onProgress?.(100);
+    return {
+      storagePath,
+      downloadUrl,
+      fileName: file.name.slice(0, 160),
+    };
+  } catch (err) {
+    throw new Error(formatStorageErrorMessage(err, `"${file.name}"`));
+  }
 }
 
 export async function deleteCustomFloorTexture(storagePath: string): Promise<void> {
@@ -464,11 +469,44 @@ export async function listProjectGalleryImages(
   }
 }
 
+export interface UploadGalleryMetadata {
+  originKind?: 'local' | 'web';
+  webSource?: string;
+  sourceUrl?: string;
+  author?: string;
+  license?: string;
+}
+
+function formatStorageErrorMessage(err: unknown, contextLabel: string): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const msg = err instanceof Error ? err.message : String(err);
+
+  if (
+    code === 'storage/bucket-not-found' ||
+    code === 'storage/project-not-found' ||
+    (code === 'storage/unknown' && /404|not found/i.test(msg)) ||
+    /404/.test(msg)
+  ) {
+    return `Firebase Storage no está habilitado o su bucket no existe en el proyecto (${contextLabel}).`;
+  }
+  if (code === 'storage/unauthorized' || code === 'storage/unauthenticated') {
+    return `Permisos insuficientes en Firebase Storage (${contextLabel}).`;
+  }
+  if (code === 'storage/quota-exceeded') {
+    return `Se superó la cuota de Firebase Storage (${contextLabel}).`;
+  }
+  return `Error al subir ${contextLabel} a Firebase Storage (${msg}).`;
+}
+
 export async function uploadGalleryImage(
   projectId: string,
   file: File,
   initialUsage?: EnvironmentSurfaceTarget,
   onProgress?: (percent: number) => void,
+  metadata?: UploadGalleryMetadata,
 ): Promise<PersonalGalleryImage> {
   const user = auth.currentUser;
   if (!user) {
@@ -478,35 +516,60 @@ export async function uploadGalleryImage(
   const imageId = makeSafeId('gal');
   const safeName = file.name.replace(/[^a-zA-Z0-9._\-]/g, '_').slice(0, 120);
   const storagePath = `users/${user.uid}/projects/${projectId}/gallery/${imageId}_${safeName}`;
-  const mimeType = (file.type || 'image/png').slice(0, 120);
+  const dims = await readImageDimensions(file);
+  const mimeType = (dims.detectedMime || file.type || 'image/png').slice(0, 120);
 
-  const [dims, downloadUrl] = await Promise.all([
-    readImageDimensions(file),
-    uploadFileToStorage(storagePath, file, mimeType, (loaded) => {
+  let finalStoragePath = storagePath;
+  let finalDownloadUrl = '';
+
+  try {
+    finalDownloadUrl = await uploadFileToStorage(storagePath, file, mimeType, (loaded) => {
       const pct = Math.min(96, Math.round((loaded / Math.max(1, file.size)) * 96));
       onProgress?.(pct);
-    }),
-  ]);
+    });
+  } catch (storageErr) {
+    // For web-sourced HTTPS images, keep the verified remote sourceUrl as durable URL when Storage bucket is unavailable
+    if (
+      metadata?.originKind === 'web' &&
+      metadata.sourceUrl &&
+      /^https:\/\//i.test(metadata.sourceUrl) &&
+      metadata.sourceUrl.length <= 2048
+    ) {
+      finalStoragePath = `web/${imageId}`.slice(0, 400);
+      finalDownloadUrl = metadata.sourceUrl;
+      onProgress?.(96);
+    } else {
+      throw new Error(formatStorageErrorMessage(storageErr, `"${file.name}"`));
+    }
+  }
 
   const usages = normalizeUsages(initialUsage ? [initialUsage] : []);
-  const payload = {
+  const originKind = metadata?.originKind === 'web' ? 'web' : 'local';
+  const payload: PersonalGalleryImage = {
     id: imageId,
     projectId,
     ownerId: user.uid,
     fileName: file.name.slice(0, 160) || safeName,
-    storagePath,
-    downloadUrl,
+    storagePath: finalStoragePath,
+    downloadUrl: finalDownloadUrl,
     mimeType,
     sizeBytes: file.size,
     width: Math.max(1, Math.round(dims.width)),
     height: Math.max(1, Math.round(dims.height)),
     usages,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
+    originKind,
+    ...(metadata?.webSource ? { webSource: metadata.webSource.slice(0, 64) } : {}),
+    ...(metadata?.sourceUrl ? { sourceUrl: metadata.sourceUrl.slice(0, 2048) } : {}),
+    ...(metadata?.author ? { author: metadata.author.slice(0, 160) } : {}),
+    ...(metadata?.license ? { license: metadata.license.slice(0, 80) } : {}),
   };
 
   try {
-    await setDoc(doc(db, 'projects', projectId, 'galleryImages', imageId), payload);
+    await setDoc(doc(db, 'projects', projectId, 'galleryImages', imageId), {
+      ...payload,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
     onProgress?.(100);
     return payload;
   } catch (err) {
