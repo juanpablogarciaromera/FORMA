@@ -40,6 +40,7 @@ import {
   POPULATED_FLOOR_CATEGORIES,
   getFloorMaterialById,
 } from '../lib/floorMaterials';
+import { getSafeErrorMessage } from '../lib/firebase';
 import { formatBytes } from '../lib/modelLoader';
 import type { UploadGalleryMetadata } from '../lib/projectStorage';
 import {
@@ -368,9 +369,7 @@ export default function EditorEnvironmentPanel({
       }
     } catch (err) {
       if (!controller.signal.aborted) {
-        setWebSearchError(
-          err instanceof Error ? err.message : 'No se pudo buscar en la web.',
-        );
+        setWebSearchError(getSafeErrorMessage(err, 'No se pudo buscar en la web.'));
       }
     } finally {
       if (!controller.signal.aborted) {
@@ -426,9 +425,7 @@ export default function EditorEnvironmentPanel({
       }
     } catch (err) {
       setWebSearchError(
-        err instanceof Error
-          ? err.message
-          : 'No se pudo cargar esta imagen. Probá con otra.',
+        getSafeErrorMessage(err, 'No se pudo cargar esta imagen. Probá con otra.'),
       );
     } finally {
       setImportingWebKey(null);
@@ -528,7 +525,7 @@ export default function EditorEnvironmentPanel({
       clearStagedFloorFile();
     } catch (err) {
       setFloorFileError(
-        err instanceof Error ? err.message : 'No se pudo aplicar la textura en el piso.',
+        getSafeErrorMessage(err, 'No se pudo aplicar la textura en el piso.'),
       );
     }
   };
@@ -575,7 +572,7 @@ export default function EditorEnvironmentPanel({
       clearStagedWallFile();
     } catch (err) {
       setWallFileError(
-        err instanceof Error ? err.message : 'No se pudo aplicar la textura en la pared.',
+        getSafeErrorMessage(err, 'No se pudo aplicar la textura en la pared.'),
       );
     }
   };
@@ -623,7 +620,7 @@ export default function EditorEnvironmentPanel({
       clearStagedSceneFile();
     } catch (err) {
       setSceneFileError(
-        err instanceof Error ? err.message : 'No se pudo cargar la fotografía de escenario.',
+        getSafeErrorMessage(err, 'No se pudo cargar la fotografía de escenario.'),
       );
     }
   };
@@ -681,7 +678,7 @@ export default function EditorEnvironmentPanel({
       }
     } catch (err) {
       setGalleryFileError(
-        err instanceof Error ? err.message : 'No se pudo completar la importación.',
+        getSafeErrorMessage(err, 'No se pudo completar la importación.'),
       );
     }
   };

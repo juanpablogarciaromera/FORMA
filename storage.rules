@@ -1,0 +1,91 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Default deny: block all unauthenticated or unrecognized paths and all bucket listings.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedInOwner(userId) {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.uid == userId;
+    }
+
+    function isSafeRasterImage() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 25 * 1024 * 1024
+        && request.resource.contentType != null
+        && request.resource.contentType.matches('image/(png|jpeg|jpg|webp)');
+    }
+
+    function isSafeDocumentOrImage() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 100 * 1024 * 1024
+        && request.resource.contentType != null
+        && (
+          request.resource.contentType == 'application/pdf'
+          || request.resource.contentType.matches('image/(png|jpeg|jpg|webp)')
+        );
+    }
+
+    function isSafeModelAsset() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 250 * 1024 * 1024
+        && (
+          request.resource.contentType == null
+          || request.resource.contentType.matches('^(model/.*|application/octet-stream|application/json|application/sla|application/vnd\\.ms-pki\\.stl|text/plain|image/(png|jpeg|jpg|webp|bmp|gif|tga|x-tga))$')
+        );
+    }
+
+    // Custom surface textures (floor / platform)
+    match /users/{userId}/projects/{projectId}/environment/floor/{fileName} {
+      allow get: if isSignedInOwner(userId);
+      allow list: if false;
+      allow create, update: if isSignedInOwner(userId) && isSafeRasterImage();
+      allow delete: if isSignedInOwner(userId);
+    }
+
+    // Personal studio gallery images
+    match /users/{userId}/projects/{projectId}/gallery/{fileName} {
+      allow get: if isSignedInOwner(userId);
+      allow list: if false;
+      allow create, update: if isSignedInOwner(userId) && isSafeRasterImage();
+      allow delete: if isSignedInOwner(userId);
+    }
+
+    // Documentation folder attachments (PDFs, renders, photos, images)
+    match /users/{userId}/projects/{projectId}/docs/{folderId}/{fileName} {
+      allow get: if isSignedInOwner(userId);
+      allow list: if false;
+      allow create, update: if isSignedInOwner(userId) && isSafeDocumentOrImage();
+      allow delete: if isSignedInOwner(userId);
+    }
+
+    // Primary 3D model files and companions stored directly under the project folder
+    match /users/{userId}/projects/{projectId}/{assetFile} {
+      allow get: if isSignedInOwner(userId);
+      allow list: if false;
+      allow create, update: if isSignedInOwner(userId)
+        && !(assetFile in ['environment', 'gallery', 'docs'])
+        && isSafeModelAsset();
+      allow delete: if isSignedInOwner(userId)
+        && !(assetFile in ['environment', 'gallery', 'docs']);
+    }
+
+    // Versioned or nested 3D model companion folders (e.g. v_<tag>/..., textures/...)
+    match /users/{userId}/projects/{projectId}/{subFolder}/{rest=**} {
+      allow get: if isSignedInOwner(userId);
+      allow list: if false;
+      allow create, update: if isSignedInOwner(userId)
+        && !(subFolder in ['environment', 'gallery', 'docs'])
+        && isSafeModelAsset();
+      allow delete: if isSignedInOwner(userId)
+        && !(subFolder in ['environment', 'gallery', 'docs']);
+    }
+  }
+}

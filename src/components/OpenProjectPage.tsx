@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import { ArrowLeft, ArrowRight, ExternalLink, Link2 } from 'lucide-react';
+import { getSafeErrorMessage } from '../lib/firebase';
 import {
   buildPublicProjectPath,
   fetchPublicProjectByRoute,
@@ -51,7 +52,9 @@ export default function OpenProjectPage({
         });
       }
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      setErrorMessage(
+        getSafeErrorMessage(err, 'No se pudo abrir el proyecto compartido.'),
+      );
     } finally {
       setIsValidating(false);
     }

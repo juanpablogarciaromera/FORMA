@@ -24,6 +24,7 @@ import {
   updateLocalGalleryEntryUsages,
 } from '../lib/localGalleryStorage';
 import { computeOrientedBounds } from '../lib/modelLoader';
+import { getSafeErrorMessage } from '../lib/firebase';
 import {
   createFolderTextItem,
   createProjectFolder,
@@ -153,6 +154,11 @@ interface EditorWorkspaceProps {
   onResetScale: () => void;
   onTransformSettingsChange: (next: ModelTransformSettings) => void;
   onResetTransform: () => void;
+  onBatchModelStateChange?: (
+    unit: SourceUnit,
+    scale: number,
+    transform: ModelTransformSettings,
+  ) => void;
   onRefreshProjects: () => Promise<void>;
 }
 
@@ -228,6 +234,7 @@ export default function EditorWorkspace({
   onResetScale,
   onTransformSettingsChange,
   onResetTransform,
+  onBatchModelStateChange,
   onRefreshProjects,
 }: EditorWorkspaceProps) {
   const prefersReducedMotion = useReducedMotion();
@@ -270,6 +277,7 @@ export default function EditorWorkspace({
     loadLocalEnvironmentPresets(),
   );
   const localGalleryFilesRef = useRef<Map<string, File>>(new Map());
+  const managedBlobUrlsRef = useRef<Set<string>>(new Set());
 
   // Custom floor & platform upload & error lifecycle
   const localFloorBlobUrlRef = useRef<string | null>(null);
@@ -363,14 +371,392 @@ export default function EditorWorkspace({
   const [isPublishing, setIsPublishing] = useState(false);
   const [isReplacingModel, setIsReplacingModel] = useState(false);
   const [publishError, setPublishError] = useState<string | null>(null);
+  const [projectLoadError, setProjectLoadError] = useState<string | null>(null);
   const [draftNotice, setDraftNotice] = useState<string | null>(null);
   const [visitorPreviewOpen, setVisitorPreviewOpen] = useState(false);
+
+  // Latest surface ref for safe async blob/storage reference checks
+  const currentSurfacesRef = useRef({
+    floor: floorSettings,
+    platform: platformSettings,
+    wall: wallSettings,
+    scene: sceneBackdropSettings,
+  });
+  currentSurfacesRef.current = {
+    floor: floorSettings,
+    platform: platformSettings,
+    wall: wallSettings,
+    scene: sceneBackdropSettings,
+  };
 
   // Undo / Redo History Stack
   const historyPastRef = useRef<StudioHistorySnapshot[]>([]);
   const historyFutureRef = useRef<StudioHistorySnapshot[]>([]);
   const lastHistoryPushMsRef = useRef<number>(0);
   const [, setHistoryTick] = useState(0);
+
+  const trackBlobUrl = useCallback((url: string | null | undefined) => {
+    if (url && url.startsWith('blob:')) {
+      managedBlobUrlsRef.current.add(url);
+    }
+  }, []);
+
+  const collectReferencedBlobUrls = useCallback(
+    (overrides?: {
+      floorUrl?: string;
+      platformUrl?: string;
+      wallUrl?: string;
+      sceneUrl?: string;
+      ignoreGalleryIds?: Set<string>;
+    }): Set<string> => {
+      const refs = new Set<string>();
+      const addIfBlob = (url: string | null | undefined) => {
+        if (url && url.startsWith('blob:')) {
+          refs.add(url);
+        }
+      };
+
+      const current = currentSurfacesRef.current;
+      addIfBlob(overrides?.floorUrl ?? current.floor.customTextureUrl);
+      addIfBlob(overrides?.platformUrl ?? current.platform.customTextureUrl);
+      addIfBlob(overrides?.wallUrl ?? current.wall.customTextureUrl);
+      addIfBlob(overrides?.sceneUrl ?? current.scene.customImageUrl);
+
+      addIfBlob(localFloorBlobUrlRef.current);
+      addIfBlob(localPlatformBlobUrlRef.current);
+
+      for (const img of galleryImagesRef.current) {
+        if (overrides?.ignoreGalleryIds?.has(img.id)) continue;
+        addIfBlob(img.downloadUrl);
+      }
+
+      const prevSnap = previousSurfaceSnapshotsRef.current;
+      addIfBlob(prevSnap.floor?.customTextureUrl);
+      addIfBlob(prevSnap.platform?.customTextureUrl);
+      addIfBlob(prevSnap.wall?.customTextureUrl);
+      addIfBlob(prevSnap.scene?.customImageUrl);
+
+      for (const snap of historyPastRef.current) {
+        addIfBlob(snap.floorSettings.customTextureUrl);
+        addIfBlob(snap.platformSettings.customTextureUrl);
+        addIfBlob(snap.wallSettings.customTextureUrl);
+        addIfBlob(snap.sceneBackdropSettings.customImageUrl);
+      }
+      for (const snap of historyFutureRef.current) {
+        addIfBlob(snap.floorSettings.customTextureUrl);
+        addIfBlob(snap.platformSettings.customTextureUrl);
+        addIfBlob(snap.wallSettings.customTextureUrl);
+        addIfBlob(snap.sceneBackdropSettings.customImageUrl);
+      }
+
+      return refs;
+    },
+    [],
+  );
+
+  const pruneUnusedBlobUrls = useCallback(
+    (overrides?: {
+      floorUrl?: string;
+      platformUrl?: string;
+      wallUrl?: string;
+      sceneUrl?: string;
+      ignoreGalleryIds?: Set<string>;
+    }) => {
+      const activeRefs = collectReferencedBlobUrls(overrides);
+      for (const tracked of Array.from(managedBlobUrlsRef.current)) {
+        if (!activeRefs.has(tracked)) {
+          URL.revokeObjectURL(tracked);
+          managedBlobUrlsRef.current.delete(tracked);
+          localGalleryFilesRef.current.delete(tracked);
+        }
+      }
+    },
+    [collectReferencedBlobUrls],
+  );
+
+  const isStoragePathReferenced = useCallback(
+    (
+      storagePath: string | null | undefined,
+      overrides?: {
+        floorStoragePath?: string;
+        platformStoragePath?: string;
+      },
+    ): boolean => {
+      if (!storagePath || !storagePath.startsWith('users/')) return false;
+      const current = currentSurfacesRef.current;
+      if ((overrides?.floorStoragePath ?? current.floor.customTextureStoragePath) === storagePath) {
+        return true;
+      }
+      if (
+        (overrides?.platformStoragePath ?? current.platform.customTextureStoragePath) ===
+        storagePath
+      ) {
+        return true;
+      }
+      if (current.wall.customTextureStoragePath === storagePath) return true;
+      if (current.scene.customImageStoragePath === storagePath) return true;
+      if (galleryImagesRef.current.some((g) => g.storagePath === storagePath)) return true;
+
+      const prev = previousSurfaceSnapshotsRef.current;
+      if (
+        prev.floor?.customTextureStoragePath === storagePath ||
+        prev.platform?.customTextureStoragePath === storagePath ||
+        prev.wall?.customTextureStoragePath === storagePath ||
+        prev.scene?.customImageStoragePath === storagePath
+      ) {
+        return true;
+      }
+      if (
+        historyPastRef.current.some(
+          (s) =>
+            s.floorSettings.customTextureStoragePath === storagePath ||
+            s.platformSettings.customTextureStoragePath === storagePath ||
+            s.wallSettings.customTextureStoragePath === storagePath ||
+            s.sceneBackdropSettings.customImageStoragePath === storagePath,
+        )
+      ) {
+        return true;
+      }
+      if (
+        historyFutureRef.current.some(
+          (s) =>
+            s.floorSettings.customTextureStoragePath === storagePath ||
+            s.platformSettings.customTextureStoragePath === storagePath ||
+            s.wallSettings.customTextureStoragePath === storagePath ||
+            s.sceneBackdropSettings.customImageStoragePath === storagePath,
+        )
+      ) {
+        return true;
+      }
+      return false;
+    },
+    [],
+  );
+
+  const replaceBlobUrlInHistoryAndSnapshots = useCallback(
+    (
+      blobUrl: string | null | undefined,
+      uploadedUrl: string,
+      uploadedStoragePath: string,
+      uploadedFileName: string,
+    ) => {
+      if (!blobUrl || !blobUrl.startsWith('blob:')) return;
+
+      const patchSnapshot = (snap: StudioHistorySnapshot): StudioHistorySnapshot => {
+        let changed = false;
+        let nextFloor = snap.floorSettings;
+        if (nextFloor.customTextureUrl === blobUrl) {
+          nextFloor = {
+            ...nextFloor,
+            customTextureUrl: uploadedUrl,
+            customTextureStoragePath: uploadedStoragePath,
+            customTextureName: uploadedFileName || nextFloor.customTextureName,
+          };
+          changed = true;
+        }
+        let nextPlatform = snap.platformSettings;
+        if (nextPlatform.customTextureUrl === blobUrl) {
+          nextPlatform = {
+            ...nextPlatform,
+            customTextureUrl: uploadedUrl,
+            customTextureStoragePath: uploadedStoragePath,
+            customTextureName: uploadedFileName || nextPlatform.customTextureName,
+          };
+          changed = true;
+        }
+        let nextWall = snap.wallSettings;
+        if (nextWall.customTextureUrl === blobUrl) {
+          nextWall = {
+            ...nextWall,
+            customTextureUrl: uploadedUrl,
+            customTextureStoragePath: uploadedStoragePath,
+            customTextureName: uploadedFileName || nextWall.customTextureName,
+          };
+          changed = true;
+        }
+        let nextScene = snap.sceneBackdropSettings;
+        if (nextScene.customImageUrl === blobUrl) {
+          nextScene = {
+            ...nextScene,
+            customImageUrl: uploadedUrl,
+            customImageStoragePath: uploadedStoragePath,
+            customImageName: uploadedFileName || nextScene.customImageName,
+          };
+          changed = true;
+        }
+        return changed
+          ? {
+              ...snap,
+              floorSettings: nextFloor,
+              platformSettings: nextPlatform,
+              wallSettings: nextWall,
+              sceneBackdropSettings: nextScene,
+            }
+          : snap;
+      };
+
+      historyPastRef.current = historyPastRef.current.map(patchSnapshot);
+      historyFutureRef.current = historyFutureRef.current.map(patchSnapshot);
+
+      const prev = previousSurfaceSnapshotsRef.current;
+      if (prev.floor?.customTextureUrl === blobUrl) {
+        prev.floor = {
+          ...prev.floor,
+          customTextureUrl: uploadedUrl,
+          customTextureStoragePath: uploadedStoragePath,
+          customTextureName: uploadedFileName || prev.floor.customTextureName,
+        };
+      }
+      if (prev.platform?.customTextureUrl === blobUrl) {
+        prev.platform = {
+          ...prev.platform,
+          customTextureUrl: uploadedUrl,
+          customTextureStoragePath: uploadedStoragePath,
+          customTextureName: uploadedFileName || prev.platform.customTextureName,
+        };
+      }
+      if (prev.wall?.customTextureUrl === blobUrl) {
+        prev.wall = {
+          ...prev.wall,
+          customTextureUrl: uploadedUrl,
+          customTextureStoragePath: uploadedStoragePath,
+          customTextureName: uploadedFileName || prev.wall.customTextureName,
+        };
+      }
+      if (prev.scene?.customImageUrl === blobUrl) {
+        prev.scene = {
+          ...prev.scene,
+          customImageUrl: uploadedUrl,
+          customImageStoragePath: uploadedStoragePath,
+          customImageName: uploadedFileName || prev.scene.customImageName,
+        };
+      }
+    },
+    [],
+  );
+
+  const scrubDeletedImageFromHistoryAndSnapshots = useCallback(
+    (deletedUrl: string, deletedStoragePath?: string) => {
+      const matchesSurface = (url?: string, storagePath?: string) =>
+        (Boolean(deletedUrl) && url === deletedUrl) ||
+        (Boolean(deletedStoragePath) && storagePath === deletedStoragePath);
+
+      const clearSnapshot = (snap: StudioHistorySnapshot): StudioHistorySnapshot => {
+        let changed = false;
+        let nextFloor = snap.floorSettings;
+        if (matchesSurface(nextFloor.customTextureUrl, nextFloor.customTextureStoragePath)) {
+          nextFloor = {
+            ...nextFloor,
+            mode: 'solid',
+            customTextureUrl: '',
+            customTextureStoragePath: '',
+            customTextureName: '',
+          };
+          changed = true;
+        }
+        let nextPlatform = snap.platformSettings;
+        if (
+          matchesSurface(nextPlatform.customTextureUrl, nextPlatform.customTextureStoragePath)
+        ) {
+          nextPlatform = {
+            ...nextPlatform,
+            mode: 'solid',
+            customTextureUrl: '',
+            customTextureStoragePath: '',
+            customTextureName: '',
+          };
+          changed = true;
+        }
+        let nextWall = snap.wallSettings;
+        if (matchesSurface(nextWall.customTextureUrl, nextWall.customTextureStoragePath)) {
+          nextWall = {
+            ...nextWall,
+            mode: 'solid',
+            customTextureUrl: '',
+            customTextureStoragePath: '',
+            customTextureName: '',
+          };
+          changed = true;
+        }
+        let nextScene = snap.sceneBackdropSettings;
+        if (matchesSurface(nextScene.customImageUrl, nextScene.customImageStoragePath)) {
+          nextScene = {
+            ...nextScene,
+            visible: false,
+            sceneId: '',
+            customImageUrl: '',
+            customImageStoragePath: '',
+            customImageName: '',
+          };
+          changed = true;
+        }
+        return changed
+          ? {
+              ...snap,
+              floorSettings: nextFloor,
+              platformSettings: nextPlatform,
+              wallSettings: nextWall,
+              sceneBackdropSettings: nextScene,
+            }
+          : snap;
+      };
+
+      historyPastRef.current = historyPastRef.current.map(clearSnapshot);
+      historyFutureRef.current = historyFutureRef.current.map(clearSnapshot);
+
+      const prev = previousSurfaceSnapshotsRef.current;
+      if (
+        prev.floor &&
+        matchesSurface(prev.floor.customTextureUrl, prev.floor.customTextureStoragePath)
+      ) {
+        prev.floor = {
+          ...prev.floor,
+          mode: 'solid',
+          customTextureUrl: '',
+          customTextureStoragePath: '',
+          customTextureName: '',
+        };
+      }
+      if (
+        prev.platform &&
+        matchesSurface(prev.platform.customTextureUrl, prev.platform.customTextureStoragePath)
+      ) {
+        prev.platform = {
+          ...prev.platform,
+          mode: 'solid',
+          customTextureUrl: '',
+          customTextureStoragePath: '',
+          customTextureName: '',
+        };
+      }
+      if (
+        prev.wall &&
+        matchesSurface(prev.wall.customTextureUrl, prev.wall.customTextureStoragePath)
+      ) {
+        prev.wall = {
+          ...prev.wall,
+          mode: 'solid',
+          customTextureUrl: '',
+          customTextureStoragePath: '',
+          customTextureName: '',
+        };
+      }
+      if (
+        prev.scene &&
+        matchesSurface(prev.scene.customImageUrl, prev.scene.customImageStoragePath)
+      ) {
+        prev.scene = {
+          ...prev.scene,
+          visible: false,
+          sceneId: '',
+          customImageUrl: '',
+          customImageStoragePath: '',
+          customImageName: '',
+        };
+      }
+    },
+    [],
+  );
 
   const captureStudioSnapshot = useCallback((): StudioHistorySnapshot => {
     return {
@@ -402,7 +788,11 @@ export default function EditorWorkspace({
 
   const applyStudioSnapshot = useCallback(
     (snap: StudioHistorySnapshot) => {
-      setViewerSettings(snap.viewerSettings);
+      setViewerSettings({
+        ...snap.viewerSettings,
+        sourceUnit: snap.sourceUnit,
+        scaleFactor: snap.scaleFactor,
+      });
       setCameraSettings(snap.cameraSettings);
       setLightingSettings(snap.lightingSettings);
       setEnvironmentSettings(snap.environmentSettings);
@@ -410,12 +800,28 @@ export default function EditorWorkspace({
       setPlatformSettings(snap.platformSettings);
       setWallSettings(snap.wallSettings);
       setSceneBackdropSettings(snap.sceneBackdropSettings);
-      onTransformSettingsChange(snap.transformSettings);
-      onSourceUnitChange(snap.sourceUnit);
-      onScaleFactorChange(snap.scaleFactor);
+      if (onBatchModelStateChange) {
+        onBatchModelStateChange(snap.sourceUnit, snap.scaleFactor, snap.transformSettings);
+      } else {
+        onTransformSettingsChange(snap.transformSettings);
+        onSourceUnitChange(snap.sourceUnit);
+        onScaleFactorChange(snap.scaleFactor);
+      }
     },
-    [onTransformSettingsChange, onSourceUnitChange, onScaleFactorChange],
+    [
+      onBatchModelStateChange,
+      onTransformSettingsChange,
+      onSourceUnitChange,
+      onScaleFactorChange,
+    ],
   );
+
+  const markPendingIfPublished = useCallback(() => {
+    setDraftVersion((v) => v + 1);
+    setPublicationStatus((prev) =>
+      prev === 'published' || publishedVersion > 0 ? 'pending_changes' : prev,
+    );
+  }, [publishedVersion]);
 
   const recordUndoSnapshot = useCallback(() => {
     const now = Date.now();
@@ -430,8 +836,9 @@ export default function EditorWorkspace({
       historyFutureRef.current = [];
       lastHistoryPushMsRef.current = now;
       setHistoryTick((t) => t + 1);
+      pruneUnusedBlobUrls();
     }
-  }, [captureStudioSnapshot]);
+  }, [captureStudioSnapshot, pruneUnusedBlobUrls]);
 
   const handleUndo = useCallback(() => {
     const past = historyPastRef.current;
@@ -439,9 +846,10 @@ export default function EditorWorkspace({
     const prev = past.pop()!;
     historyFutureRef.current.push(captureStudioSnapshot());
     applyStudioSnapshot(prev);
+    markPendingIfPublished();
     lastHistoryPushMsRef.current = 0;
     setHistoryTick((t) => t + 1);
-  }, [captureStudioSnapshot, applyStudioSnapshot]);
+  }, [captureStudioSnapshot, applyStudioSnapshot, markPendingIfPublished]);
 
   const handleRedo = useCallback(() => {
     const future = historyFutureRef.current;
@@ -449,9 +857,10 @@ export default function EditorWorkspace({
     const next = future.pop()!;
     historyPastRef.current.push(captureStudioSnapshot());
     applyStudioSnapshot(next);
+    markPendingIfPublished();
     lastHistoryPushMsRef.current = 0;
     setHistoryTick((t) => t + 1);
-  }, [captureStudioSnapshot, applyStudioSnapshot]);
+  }, [captureStudioSnapshot, applyStudioSnapshot, markPendingIfPublished]);
 
   const canUndo = historyPastRef.current.length > 0;
   const canRedo = historyFutureRef.current.length > 0;
@@ -533,8 +942,11 @@ export default function EditorWorkspace({
         }
         if (entries.length === 0) return;
         entries.forEach(({ image, file }) => {
-          if (file && image.downloadUrl.startsWith('blob:')) {
-            localGalleryFilesRef.current.set(image.downloadUrl, file);
+          if (image.downloadUrl.startsWith('blob:')) {
+            trackBlobUrl(image.downloadUrl);
+            if (file) {
+              localGalleryFilesRef.current.set(image.downloadUrl, file);
+            }
           }
         });
         setGalleryImages((prev) => {
@@ -552,9 +964,16 @@ export default function EditorWorkspace({
           return toAdd.length > 0 ? [...prev, ...toAdd] : prev;
         });
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!cancelled) {
+          setGalleryError(
+            getSafeErrorMessage(err, 'No se pudieron cargar las texturas guardadas localmente.'),
+          );
+        }
+      });
 
     const localFilesMap = localGalleryFilesRef.current;
+    const managedBlobs = managedBlobUrlsRef.current;
     const waitersMap = surfaceWaitersRef.current;
     return () => {
       cancelled = true;
@@ -572,12 +991,16 @@ export default function EditorWorkspace({
         }
       });
       localFilesMap.clear();
+      managedBlobs.forEach((blobUrl) => {
+        URL.revokeObjectURL(blobUrl);
+      });
+      managedBlobs.clear();
       (['floor', 'platform', 'wall', 'scene'] as const).forEach((key) => {
         waitersMap[key].forEach((w) => window.clearTimeout(w.timer));
         waitersMap[key] = [];
       });
     };
-  }, []);
+  }, [trackBlobUrl]);
 
   useEffect(() => {
     if (routeProjectId && user && activeProject?.id !== routeProjectId) {
@@ -640,17 +1063,40 @@ export default function EditorWorkspace({
 
     historyPastRef.current = [];
     historyFutureRef.current = [];
+    previousSurfaceSnapshotsRef.current = {};
+    setCanRestoreSurface({ floor: false, platform: false, wall: false, scene: false });
     setHistoryTick((t) => t + 1);
+    setProjectLoadError(null);
+    pruneUnusedBlobUrls({
+      floorUrl: activeProject.floorSettings?.customTextureUrl ?? '',
+      platformUrl: activeProject.platformSettings?.customTextureUrl ?? '',
+      wallUrl: activeProject.wallSettings?.customTextureUrl ?? '',
+      sceneUrl: activeProject.sceneBackdropSettings?.customImageUrl ?? '',
+    });
 
     if (user && user.uid === activeProject.ownerId) {
-      void Promise.all([
+      let stale = false;
+      void Promise.allSettled([
         fetchEditorProjectById(activeProject.id),
         listProjectGalleryImages(activeProject.id),
         listEnvironmentPresets(activeProject.id),
-      ])
-        .then(([res, fetchedGallery, fetchedPresets]) => {
-          setFolders(res.folders);
-          setItems(res.items);
+      ]).then(([projectRes, galleryRes, presetsRes]) => {
+        if (stale || hydratedProjectIdRef.current !== activeProject.id) return;
+
+        if (projectRes.status === 'fulfilled') {
+          setFolders(projectRes.value.folders);
+          setItems(projectRes.value.items);
+        } else {
+          setProjectLoadError(
+            getSafeErrorMessage(
+              projectRes.reason,
+              'No se pudieron cargar las carpetas y archivos del proyecto.',
+            ),
+          );
+        }
+
+        if (galleryRes.status === 'fulfilled') {
+          const fetchedGallery = galleryRes.value;
           setGalleryImages((prev) => {
             const localOnly = prev.filter((item) => item.projectId === 'local');
             const cloudUrls = new Set(fetchedGallery.map((g) => g.sourceUrl || g.downloadUrl));
@@ -659,20 +1105,29 @@ export default function EditorWorkspace({
             );
             return [...fetchedGallery, ...keepLocal];
           });
-          setSavedPresets(fetchedPresets);
-        })
-        .catch(() => {
-          setFolders([]);
-          setItems([]);
-          setSavedPresets([]);
-        });
-    }
-  }, [activeProject, modelLabel, title, authorName, user]);
+        } else {
+          setGalleryError(
+            getSafeErrorMessage(galleryRes.reason, 'No se pudo cargar la galería en la nube.'),
+          );
+        }
 
-  const markPendingIfPublished = useCallback(() => {
-    setDraftVersion((v) => v + 1);
-    setPublicationStatus((prev) => (prev === 'published' ? 'pending_changes' : prev));
-  }, []);
+        if (presetsRes.status === 'fulfilled') {
+          setSavedPresets(presetsRes.value);
+        } else {
+          setProjectLoadError((prev) =>
+            prev ||
+            getSafeErrorMessage(
+              presetsRes.reason,
+              'No se pudieron cargar las combinaciones de ambiente guardadas.',
+            ),
+          );
+        }
+      });
+      return () => {
+        stale = true;
+      };
+    }
+  }, [activeProject, modelLabel, title, authorName, user, pruneUnusedBlobUrls]);
 
   const ensureDraftProject = useCallback(async (): Promise<SavedProject> => {
     if (activeProject) return activeProject;
@@ -797,23 +1252,10 @@ export default function EditorWorkspace({
         sceneUrl?: string;
       },
     ) => {
-      if (!blobUrl || !blobUrl.startsWith('blob:')) return;
-      const inGallery = galleryImagesRef.current.some((g) => g.downloadUrl === blobUrl);
-      const inFloor = (overrides?.floorUrl ?? floorSettings.customTextureUrl) === blobUrl;
-      const inPlatform =
-        (overrides?.platformUrl ?? platformSettings.customTextureUrl) === blobUrl;
-      const inWall = (overrides?.wallUrl ?? wallSettings.customTextureUrl) === blobUrl;
-      const inScene = (overrides?.sceneUrl ?? sceneBackdropSettings.customImageUrl) === blobUrl;
-      if (!inGallery && !inFloor && !inPlatform && !inWall && !inScene) {
-        URL.revokeObjectURL(blobUrl);
-      }
+      trackBlobUrl(blobUrl);
+      pruneUnusedBlobUrls(overrides);
     },
-    [
-      floorSettings.customTextureUrl,
-      platformSettings.customTextureUrl,
-      wallSettings.customTextureUrl,
-      sceneBackdropSettings.customImageUrl,
-    ],
+    [trackBlobUrl, pruneUnusedBlobUrls],
   );
 
   const flushPendingCustomFloorUpload = useCallback(
@@ -828,17 +1270,17 @@ export default function EditorWorkspace({
         const uploaded = await uploadCustomFloorTexture(projectId, pendingFile, (pct) => {
           setCustomFloorUploadPercent(pct);
         });
-        if (
-          previousPath &&
-          previousPath !== uploaded.storagePath &&
-          !galleryImagesRef.current.some((g) => g.storagePath === previousPath)
-        ) {
-          void deleteCustomFloorTexture(previousPath);
-        }
         const oldBlob = localFloorBlobUrlRef.current;
         localFloorBlobUrlRef.current = null;
         pendingCustomFloorFileRef.current = null;
         setHasPendingLocalCustomFloor(false);
+
+        replaceBlobUrlInHistoryAndSnapshots(
+          oldBlob,
+          uploaded.downloadUrl,
+          uploaded.storagePath,
+          uploaded.fileName,
+        );
 
         const nextFloor: FloorSettings = {
           ...currentFloor,
@@ -849,6 +1291,16 @@ export default function EditorWorkspace({
           customTextureName: uploaded.fileName,
         };
         setFloorSettings(nextFloor);
+
+        if (
+          publishedVersion === 0 &&
+          previousPath &&
+          previousPath !== uploaded.storagePath &&
+          !isStoragePathReferenced(previousPath, { floorStoragePath: uploaded.storagePath })
+        ) {
+          void deleteCustomFloorTexture(previousPath);
+        }
+
         safeRevokeBlobUrl(oldBlob, { floorUrl: uploaded.downloadUrl });
         return nextFloor;
       } finally {
@@ -856,7 +1308,13 @@ export default function EditorWorkspace({
         setCustomFloorUploadPercent(0);
       }
     },
-    [user, safeRevokeBlobUrl],
+    [
+      user,
+      publishedVersion,
+      replaceBlobUrlInHistoryAndSnapshots,
+      isStoragePathReferenced,
+      safeRevokeBlobUrl,
+    ],
   );
 
   const flushPendingCustomPlatformUpload = useCallback(
@@ -871,17 +1329,17 @@ export default function EditorWorkspace({
         const uploaded = await uploadCustomFloorTexture(projectId, pendingFile, (pct) => {
           setCustomPlatformUploadPercent(pct);
         });
-        if (
-          previousPath &&
-          previousPath !== uploaded.storagePath &&
-          !galleryImagesRef.current.some((g) => g.storagePath === previousPath)
-        ) {
-          void deleteCustomFloorTexture(previousPath);
-        }
         const oldBlob = localPlatformBlobUrlRef.current;
         localPlatformBlobUrlRef.current = null;
         pendingCustomPlatformFileRef.current = null;
         setHasPendingLocalCustomPlatform(false);
+
+        replaceBlobUrlInHistoryAndSnapshots(
+          oldBlob,
+          uploaded.downloadUrl,
+          uploaded.storagePath,
+          uploaded.fileName,
+        );
 
         const nextPlatform: PlatformSettings = {
           ...currentPlatform,
@@ -892,6 +1350,16 @@ export default function EditorWorkspace({
           customTextureName: uploaded.fileName,
         };
         setPlatformSettings(nextPlatform);
+
+        if (
+          publishedVersion === 0 &&
+          previousPath &&
+          previousPath !== uploaded.storagePath &&
+          !isStoragePathReferenced(previousPath, { platformStoragePath: uploaded.storagePath })
+        ) {
+          void deleteCustomFloorTexture(previousPath);
+        }
+
         safeRevokeBlobUrl(oldBlob, { platformUrl: uploaded.downloadUrl });
         return nextPlatform;
       } finally {
@@ -899,7 +1367,13 @@ export default function EditorWorkspace({
         setCustomPlatformUploadPercent(0);
       }
     },
-    [user, safeRevokeBlobUrl],
+    [
+      user,
+      publishedVersion,
+      replaceBlobUrlInHistoryAndSnapshots,
+      isStoragePathReferenced,
+      safeRevokeBlobUrl,
+    ],
   );
 
   const flushPendingEnvironmentUploads = useCallback(
@@ -937,7 +1411,13 @@ export default function EditorWorkspace({
           if (!existing.usages.includes(target)) {
             const nextUsages = [...existing.usages, target];
             existing.usages = nextUsages;
-            await updateGalleryImageUsages(projectId, existing.id, nextUsages).catch(() => {});
+            try {
+              await updateGalleryImageUsages(projectId, existing.id, nextUsages);
+            } catch (usageErr) {
+              setGalleryError(
+                getSafeErrorMessage(usageErr, 'No se pudo actualizar el uso de la imagen.'),
+              );
+            }
           }
           return existing;
         }
@@ -960,12 +1440,20 @@ export default function EditorWorkspace({
             : undefined,
         );
         blobToUploaded.set(blobUrl, uploaded);
-        setGalleryImages((prev) => [
+        replaceBlobUrlInHistoryAndSnapshots(
+          blobUrl,
+          uploaded.downloadUrl,
+          uploaded.storagePath,
+          uploaded.fileName,
+        );
+        const nextGallery = [
           uploaded,
-          ...prev.filter((item) => item.downloadUrl !== blobUrl),
-        ]);
+          ...galleryImagesRef.current.filter((item) => item.downloadUrl !== blobUrl),
+        ];
+        galleryImagesRef.current = nextGallery;
+        setGalleryImages(nextGallery);
         localMap.delete(blobUrl);
-        URL.revokeObjectURL(blobUrl);
+        trackBlobUrl(blobUrl);
         return uploaded;
       };
 
@@ -1022,9 +1510,23 @@ export default function EditorWorkspace({
         }
       }
 
+      pruneUnusedBlobUrls({
+        floorUrl: nextFloor.customTextureUrl,
+        platformUrl: nextPlatform.customTextureUrl,
+        wallUrl: nextWall.customTextureUrl,
+        sceneUrl: nextScene.customImageUrl,
+      });
+
       return { floor: nextFloor, platform: nextPlatform, wall: nextWall, scene: nextScene };
     },
-    [user, flushPendingCustomFloorUpload, flushPendingCustomPlatformUpload],
+    [
+      user,
+      flushPendingCustomFloorUpload,
+      flushPendingCustomPlatformUpload,
+      replaceBlobUrlInHistoryAndSnapshots,
+      trackBlobUrl,
+      pruneUnusedBlobUrls,
+    ],
   );
 
   const registerLocalFileInGallery = useCallback(
@@ -1052,6 +1554,7 @@ export default function EditorWorkspace({
       }
 
       const id = `local_gal_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      trackBlobUrl(previewUrl);
       localGalleryFilesRef.current.set(previewUrl, file);
       const entry: PersonalGalleryImage = {
         id,
@@ -1087,9 +1590,11 @@ export default function EditorWorkspace({
         license: entry.license,
         createdAtMs: Date.now(),
         blob: file,
-      }).catch(() => {});
+      }).catch((err) => {
+        console.warn('Local gallery save failed:', getSafeErrorMessage(err));
+      });
     },
-    [user?.uid],
+    [user?.uid, trackBlobUrl],
   );
 
   const handleSelectCustomFloorFile = useCallback(
@@ -1104,6 +1609,7 @@ export default function EditorWorkspace({
 
       const oldBlob = localFloorBlobUrlRef.current;
       const previewUrl = URL.createObjectURL(file);
+      trackBlobUrl(previewUrl);
       localFloorBlobUrlRef.current = previewUrl;
       pendingCustomFloorFileRef.current = file;
       setHasPendingLocalCustomFloor(true);
@@ -1126,11 +1632,11 @@ export default function EditorWorkspace({
         localFloorBlobUrlRef.current = null;
         pendingCustomFloorFileRef.current = null;
         setHasPendingLocalCustomFloor(false);
-        URL.revokeObjectURL(previewUrl);
-        const msg =
-          renderErr instanceof Error
-            ? renderErr.message
-            : 'No se pudo cargar esta imagen. Comprobá su disponibilidad o seleccioná otra.';
+        safeRevokeBlobUrl(previewUrl, { floorUrl: prevSnapshot.customTextureUrl });
+        const msg = getSafeErrorMessage(
+          renderErr,
+          'No se pudo cargar esta imagen. Comprobá su disponibilidad o seleccioná otra.',
+        );
         setFloorTextureError(msg);
         throw new Error(msg);
       }
@@ -1142,13 +1648,16 @@ export default function EditorWorkspace({
           const proj = await ensureDraftProject();
           await flushPendingCustomFloorUpload(proj.id, optimisticFloor);
         } catch (err) {
-          setFloorTextureError(err instanceof Error ? err.message : String(err));
+          setFloorTextureError(
+            getSafeErrorMessage(err, 'No se pudo subir la textura personalizada del piso.'),
+          );
         }
       }
     },
     [
       recordUndoSnapshot,
       floorSettings,
+      trackBlobUrl,
       safeRevokeBlobUrl,
       markPendingIfPublished,
       waitForSurfaceApply,
@@ -1171,10 +1680,9 @@ export default function EditorWorkspace({
     safeRevokeBlobUrl(oldBlob, { floorUrl: '' });
 
     if (
+      publishedVersion === 0 &&
       floorSettings.customTextureStoragePath &&
-      !galleryImagesRef.current.some(
-        (g) => g.storagePath === floorSettings.customTextureStoragePath,
-      )
+      !isStoragePathReferenced(floorSettings.customTextureStoragePath, { floorStoragePath: '' })
     ) {
       void deleteCustomFloorTexture(floorSettings.customTextureStoragePath);
     }
@@ -1189,7 +1697,9 @@ export default function EditorWorkspace({
   }, [
     recordUndoSnapshot,
     safeRevokeBlobUrl,
+    publishedVersion,
     floorSettings.customTextureStoragePath,
+    isStoragePathReferenced,
     markPendingIfPublished,
   ]);
 
@@ -1205,6 +1715,7 @@ export default function EditorWorkspace({
 
       const oldBlob = localPlatformBlobUrlRef.current;
       const previewUrl = URL.createObjectURL(file);
+      trackBlobUrl(previewUrl);
       localPlatformBlobUrlRef.current = previewUrl;
       pendingCustomPlatformFileRef.current = file;
       setHasPendingLocalCustomPlatform(true);
@@ -1227,11 +1738,11 @@ export default function EditorWorkspace({
         localPlatformBlobUrlRef.current = null;
         pendingCustomPlatformFileRef.current = null;
         setHasPendingLocalCustomPlatform(false);
-        URL.revokeObjectURL(previewUrl);
-        const msg =
-          renderErr instanceof Error
-            ? renderErr.message
-            : 'No se pudo cargar esta imagen. Comprobá su disponibilidad o seleccioná otra.';
+        safeRevokeBlobUrl(previewUrl, { platformUrl: prevSnapshot.customTextureUrl });
+        const msg = getSafeErrorMessage(
+          renderErr,
+          'No se pudo cargar esta imagen. Comprobá su disponibilidad o seleccioná otra.',
+        );
         setPlatformTextureError(msg);
         throw new Error(msg);
       }
@@ -1243,13 +1754,19 @@ export default function EditorWorkspace({
           const proj = await ensureDraftProject();
           await flushPendingCustomPlatformUpload(proj.id, optimisticPlatform);
         } catch (err) {
-          setPlatformTextureError(err instanceof Error ? err.message : String(err));
+          setPlatformTextureError(
+            getSafeErrorMessage(
+              err,
+              'No se pudo subir la textura personalizada de la plataforma.',
+            ),
+          );
         }
       }
     },
     [
       recordUndoSnapshot,
       platformSettings,
+      trackBlobUrl,
       safeRevokeBlobUrl,
       markPendingIfPublished,
       waitForSurfaceApply,
@@ -1272,10 +1789,11 @@ export default function EditorWorkspace({
     safeRevokeBlobUrl(oldBlob, { platformUrl: '' });
 
     if (
+      publishedVersion === 0 &&
       platformSettings.customTextureStoragePath &&
-      !galleryImagesRef.current.some(
-        (g) => g.storagePath === platformSettings.customTextureStoragePath,
-      )
+      !isStoragePathReferenced(platformSettings.customTextureStoragePath, {
+        platformStoragePath: '',
+      })
     ) {
       void deleteCustomFloorTexture(platformSettings.customTextureStoragePath);
     }
@@ -1290,7 +1808,9 @@ export default function EditorWorkspace({
   }, [
     recordUndoSnapshot,
     safeRevokeBlobUrl,
+    publishedVersion,
     platformSettings.customTextureStoragePath,
+    isStoragePathReferenced,
     markPendingIfPublished,
   ]);
 
@@ -1324,10 +1844,10 @@ export default function EditorWorkspace({
           await waitForSurfaceApply('floor', expectedUrl);
         } catch (err) {
           setFloorSettings(snapshot);
-          const msg =
-            err instanceof Error
-              ? err.message
-              : 'No se pudo cargar esta imagen. Comprobá su disponibilidad o seleccioná otra.';
+          const msg = getSafeErrorMessage(
+            err,
+            'No se pudo cargar esta imagen. Comprobá su disponibilidad o seleccioná otra.',
+          );
           setFloorTextureError(msg);
           throw new Error(msg);
         }
@@ -1356,10 +1876,10 @@ export default function EditorWorkspace({
           await waitForSurfaceApply('platform', expectedUrl);
         } catch (err) {
           setPlatformSettings(snapshot);
-          const msg =
-            err instanceof Error
-              ? err.message
-              : 'No se pudo cargar esta imagen. Comprobá su disponibilidad o seleccioná otra.';
+          const msg = getSafeErrorMessage(
+            err,
+            'No se pudo cargar esta imagen. Comprobá su disponibilidad o seleccioná otra.',
+          );
           setPlatformTextureError(msg);
           throw new Error(msg);
         }
@@ -1382,10 +1902,10 @@ export default function EditorWorkspace({
           await waitForSurfaceApply('wall', expectedUrl);
         } catch (err) {
           setWallSettings(snapshot);
-          const msg =
-            err instanceof Error
-              ? err.message
-              : 'No se pudo cargar esta imagen. Comprobá su disponibilidad o seleccioná otra.';
+          const msg = getSafeErrorMessage(
+            err,
+            'No se pudo cargar esta imagen. Comprobá su disponibilidad o seleccioná otra.',
+          );
           setWallTextureError(msg);
           throw new Error(msg);
         }
@@ -1408,10 +1928,10 @@ export default function EditorWorkspace({
           await waitForSurfaceApply('scene', expectedUrl);
         } catch (err) {
           setSceneBackdropSettings(snapshot);
-          const msg =
-            err instanceof Error
-              ? err.message
-              : 'No se pudo cargar esta imagen. Comprobá su disponibilidad o seleccioná otra.';
+          const msg = getSafeErrorMessage(
+            err,
+            'No se pudo cargar esta imagen. Comprobá su disponibilidad o seleccioná otra.',
+          );
           setSceneBackdropError(msg);
           throw new Error(msg);
         }
@@ -1476,7 +1996,10 @@ export default function EditorWorkspace({
           try {
             proj = await ensureDraftProject();
           } catch (draftErr) {
-            storageWarning = draftErr instanceof Error ? draftErr.message : String(draftErr);
+            storageWarning = getSafeErrorMessage(
+              draftErr,
+              'No se pudo inicializar el borrador en la nube.',
+            );
           }
         }
 
@@ -1504,7 +2027,11 @@ export default function EditorWorkspace({
               );
               await updateLocalGalleryEntryUsages(duplicate.id, nextUsages).catch(() => {});
               if (proj && duplicate.projectId === proj.id) {
-                await updateGalleryImageUsages(proj.id, duplicate.id, nextUsages).catch(() => {});
+                await updateGalleryImageUsages(proj.id, duplicate.id, nextUsages).catch((err) => {
+                  setGalleryError(
+                    getSafeErrorMessage(err, 'No se pudo actualizar el uso de la imagen.'),
+                  );
+                });
               }
             }
             if (duplicate.storagePath && !duplicate.storagePath.startsWith('local/')) {
@@ -1532,13 +2059,17 @@ export default function EditorWorkspace({
               cloudSynced = true;
               continue;
             } catch (cloudErr) {
-              storageWarning = cloudErr instanceof Error ? cloudErr.message : String(cloudErr);
+              storageWarning = getSafeErrorMessage(
+                cloudErr,
+                'No se pudo subir la imagen a la nube; se guardó localmente.',
+              );
             }
           }
 
           // Local verified fallback (browser session blob + IndexedDB persistence)
           const id = `local_gal_${Date.now().toString(36)}_${i}_${Math.random().toString(36).slice(2, 5)}`;
           const blobUrl = URL.createObjectURL(file);
+          trackBlobUrl(blobUrl);
           localGalleryFilesRef.current.set(blobUrl, file);
           const localItem: PersonalGalleryImage = {
             id,
@@ -1574,7 +2105,9 @@ export default function EditorWorkspace({
             license: localItem.license,
             createdAtMs: Date.now() + i,
             blob: file,
-          }).catch(() => {});
+          }).catch((err) => {
+            console.warn('Local gallery cache error:', getSafeErrorMessage(err));
+          });
 
           resultItems.push(localItem);
           newItems.push(localItem);
@@ -1604,15 +2137,15 @@ export default function EditorWorkspace({
           surface: initialTarget,
         };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = getSafeErrorMessage(err, 'No se pudieron procesar las imágenes.');
         setGalleryError(msg);
-        throw err instanceof Error ? err : new Error(msg);
+        throw new Error(msg);
       } finally {
         setIsUploadingGallery(false);
         setGalleryUploadPercent(0);
       }
     },
-    [user, activeProject, modelObject, stats, ensureDraftProject, applyAndVerifySurface],
+    [user, activeProject, modelObject, stats, ensureDraftProject, applyAndVerifySurface, trackBlobUrl],
   );
 
   const handleAssignGalleryImage = useCallback(
@@ -1634,9 +2167,9 @@ export default function EditorWorkspace({
           await updateGalleryImageUsages(activeProject.id, image.id, nextUsages);
         }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = getSafeErrorMessage(err, 'No se pudo asignar la imagen.');
         setGalleryError(msg);
-        throw err instanceof Error ? err : new Error(msg);
+        throw new Error(msg);
       }
     },
     [applyAndVerifySurface, user, activeProject],
@@ -1650,12 +2183,25 @@ export default function EditorWorkspace({
           await deleteGalleryImage(activeProject.id, image);
         }
         await deleteLocalGalleryEntry(image.id).catch(() => {});
-        if (image.downloadUrl.startsWith('blob:')) {
-          localGalleryFilesRef.current.delete(image.downloadUrl);
-          URL.revokeObjectURL(image.downloadUrl);
-        }
 
-        setGalleryImages((prev) => prev.filter((item) => item.id !== image.id));
+        const nextFloorUrl =
+          floorSettings.customTextureUrl === image.downloadUrl
+            ? ''
+            : floorSettings.customTextureUrl;
+        const nextPlatformUrl =
+          platformSettings.customTextureUrl === image.downloadUrl
+            ? ''
+            : platformSettings.customTextureUrl;
+        const nextWallUrl =
+          wallSettings.customTextureUrl === image.downloadUrl
+            ? ''
+            : wallSettings.customTextureUrl;
+        const nextSceneUrl =
+          sceneBackdropSettings.customImageUrl === image.downloadUrl
+            ? ''
+            : sceneBackdropSettings.customImageUrl;
+
+        scrubDeletedImageFromHistoryAndSnapshots(image.downloadUrl, image.storagePath);
 
         if (floorSettings.customTextureUrl === image.downloadUrl) {
           setFloorSettings((prev) => ({
@@ -1694,9 +2240,26 @@ export default function EditorWorkspace({
             customImageName: '',
           }));
         }
+
+        const nextGallery = galleryImagesRef.current.filter((item) => item.id !== image.id);
+        galleryImagesRef.current = nextGallery;
+        setGalleryImages(nextGallery);
+
+        if (image.downloadUrl.startsWith('blob:')) {
+          trackBlobUrl(image.downloadUrl);
+          localGalleryFilesRef.current.delete(image.downloadUrl);
+        }
+        pruneUnusedBlobUrls({
+          floorUrl: nextFloorUrl,
+          platformUrl: nextPlatformUrl,
+          wallUrl: nextWallUrl,
+          sceneUrl: nextSceneUrl,
+          ignoreGalleryIds: new Set([image.id]),
+        });
+
         markPendingIfPublished();
       } catch (err) {
-        setGalleryError(err instanceof Error ? err.message : String(err));
+        setGalleryError(getSafeErrorMessage(err, 'No se pudo eliminar la imagen de la galería.'));
       }
     },
     [
@@ -1706,6 +2269,9 @@ export default function EditorWorkspace({
       platformSettings.customTextureUrl,
       wallSettings.customTextureUrl,
       sceneBackdropSettings.customImageUrl,
+      scrubDeletedImageFromHistoryAndSnapshots,
+      trackBlobUrl,
+      pruneUnusedBlobUrls,
       markPendingIfPublished,
     ],
   );
@@ -1863,7 +2429,7 @@ export default function EditorWorkspace({
       window.setTimeout(() => setDraftNotice(null), 2400);
       await onRefreshProjects();
     } catch (err) {
-      setPublishError(err instanceof Error ? err.message : String(err));
+      setPublishError(getSafeErrorMessage(err, 'No se pudo guardar el borrador del proyecto.'));
     } finally {
       setIsSavingDraft(false);
     }
@@ -1967,7 +2533,7 @@ export default function EditorWorkspace({
       window.setTimeout(() => setDraftNotice(null), 2800);
       await onRefreshProjects();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = getSafeErrorMessage(err, 'No se pudo publicar el proyecto.');
       setPublishError(msg);
       setPublicationStatus('publish_error');
       setSelectedNode('publish');
@@ -2029,12 +2595,56 @@ export default function EditorWorkspace({
         );
         markPendingIfPublished();
       } catch (err) {
-        setPublishError(err instanceof Error ? err.message : String(err));
+        setPublishError(
+          getSafeErrorMessage(err, 'No se pudieron reemplazar los archivos del modelo 3D.'),
+        );
       } finally {
         setIsReplacingModel(false);
       }
     }
   };
+
+  const handleEditorSourceUnitChange = useCallback(
+    (u: SourceUnit) => {
+      recordUndoSnapshot();
+      onSourceUnitChange(u);
+      setViewerSettings((prev) => ({ ...prev, sourceUnit: u }));
+      markPendingIfPublished();
+    },
+    [recordUndoSnapshot, onSourceUnitChange, markPendingIfPublished],
+  );
+
+  const handleEditorScaleFactorChange = useCallback(
+    (s: number) => {
+      recordUndoSnapshot();
+      onScaleFactorChange(s);
+      setViewerSettings((prev) => ({ ...prev, scaleFactor: s }));
+      markPendingIfPublished();
+    },
+    [recordUndoSnapshot, onScaleFactorChange, markPendingIfPublished],
+  );
+
+  const handleEditorResetScale = useCallback(() => {
+    recordUndoSnapshot();
+    onResetScale();
+    setViewerSettings((prev) => ({ ...prev, scaleFactor: 1 }));
+    markPendingIfPublished();
+  }, [recordUndoSnapshot, onResetScale, markPendingIfPublished]);
+
+  const handleEditorTransformChange = useCallback(
+    (next: ModelTransformSettings) => {
+      recordUndoSnapshot();
+      onTransformSettingsChange(next);
+      markPendingIfPublished();
+    },
+    [recordUndoSnapshot, onTransformSettingsChange, markPendingIfPublished],
+  );
+
+  const handleEditorResetTransform = useCallback(() => {
+    recordUndoSnapshot();
+    onResetTransform();
+    markPendingIfPublished();
+  }, [recordUndoSnapshot, onResetTransform, markPendingIfPublished]);
 
   const handleSaveInitialCamera = () => {
     if (!viewportRef.current) return;
@@ -2201,23 +2811,9 @@ export default function EditorWorkspace({
       liveCamera={liveCamera}
       isUploadingModel={isReplacingModel}
       onSelectModelFiles={(files) => void handleSelectModelFiles(files)}
-      onSourceUnitChange={(u) => {
-        recordUndoSnapshot();
-        onSourceUnitChange(u);
-        setViewerSettings((prev) => ({ ...prev, sourceUnit: u }));
-        markPendingIfPublished();
-      }}
-      onScaleFactorChange={(s) => {
-        recordUndoSnapshot();
-        onScaleFactorChange(s);
-        setViewerSettings((prev) => ({ ...prev, scaleFactor: s }));
-        markPendingIfPublished();
-      }}
-      onTransformChange={(next) => {
-        recordUndoSnapshot();
-        onTransformSettingsChange(next);
-        markPendingIfPublished();
-      }}
+      onSourceUnitChange={handleEditorSourceUnitChange}
+      onScaleFactorChange={handleEditorScaleFactorChange}
+      onTransformChange={handleEditorTransformChange}
       onViewerChange={(next) => {
         recordUndoSnapshot();
         setViewerSettings(next);
@@ -2716,6 +3312,29 @@ export default function EditorWorkspace({
         </div>
       )}
 
+      {/* Non-intrusive visible error banner for project load / draft / replace failures */}
+      {(projectLoadError || (publishError && selectedNode !== 'publish')) && (
+        <div
+          role="alert"
+          className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 max-w-md w-[92vw] rounded-xl border border-rose-200 bg-rose-50/95 px-4 py-2.5 text-xs text-rose-900 shadow-lg backdrop-blur-sm flex items-start justify-between gap-3"
+        >
+          <span className="leading-relaxed">
+            {projectLoadError || publishError}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              if (projectLoadError) setProjectLoadError(null);
+              else setPublishError(null);
+            }}
+            aria-label="Cerrar aviso de error"
+            className="text-rose-700 hover:text-rose-950 p-0.5 shrink-0 cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Main 3-Zone Studio Body: Left Hierarchy | Central Viewport | Right Inspector */}
       <div className="relative flex flex-1 min-h-0 overflow-hidden">
         {/* Desktop Left Hierarchy Panel */}
@@ -2773,12 +3392,12 @@ export default function EditorWorkspace({
             hideTopInfo
             sourceUnit={sourceUnit}
             scaleFactor={scaleFactor}
-            onSourceUnitChange={onSourceUnitChange}
-            onScaleFactorChange={onScaleFactorChange}
-            onResetScale={onResetScale}
+            onSourceUnitChange={handleEditorSourceUnitChange}
+            onScaleFactorChange={handleEditorScaleFactorChange}
+            onResetScale={handleEditorResetScale}
             transformSettings={transformSettings}
-            onTransformSettingsChange={onTransformSettingsChange}
-            onResetTransform={onResetTransform}
+            onTransformSettingsChange={handleEditorTransformChange}
+            onResetTransform={handleEditorResetTransform}
             viewerSettings={{ ...viewerSettings, sourceUnit, scaleFactor }}
             cameraSettings={cameraSettings}
             lightingSettings={lightingSettings}

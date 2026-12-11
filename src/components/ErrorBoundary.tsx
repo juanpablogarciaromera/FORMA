@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { getSafeErrorMessage } from '../lib/firebase';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -18,12 +19,15 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return {
       hasError: true,
-      message: error.message || 'Ha ocurrido un error inesperado en la aplicación.',
+      message: getSafeErrorMessage(
+        error,
+        'Ha ocurrido un error inesperado en la aplicación.',
+      ),
     };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.error('FORMA ErrorBoundary:', error, info);
+    console.error('FORMA ErrorBoundary:', getSafeErrorMessage(error), info.componentStack);
   }
 
   render() {

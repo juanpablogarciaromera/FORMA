@@ -18,6 +18,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { getSafeErrorMessage } from '../lib/firebase';
 import { formatBytes } from '../lib/modelLoader';
 import type {
   FolderIconId,
@@ -198,10 +199,24 @@ export default function EditorContentPanel({
               : 'Cargá un modelo 3D primero.'}
           </p>
         </div>
+        {actionError && (
+          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-left text-xs text-rose-800">
+            {actionError}
+          </div>
+        )}
         {hasLoadedModel && (
           <button
             type="button"
-            onClick={() => void onInitializeDraftProject()}
+            onClick={async () => {
+              setActionError(null);
+              try {
+                await onInitializeDraftProject();
+              } catch (err) {
+                setActionError(
+                  getSafeErrorMessage(err, 'No se pudo guardar el borrador en la nube.'),
+                );
+              }
+            }}
             className="w-full rounded-lg bg-violet-600 px-4 py-2 text-xs font-medium text-white hover:bg-violet-700 cursor-pointer"
           >
             Guardar borrador en la nube
@@ -219,7 +234,7 @@ export default function EditorContentPanel({
       await onCreateFolder(trimmed, newFolderIcon);
       setNewFolderName('');
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(getSafeErrorMessage(err, 'No se pudo crear la carpeta.'));
     }
   };
 
@@ -229,7 +244,12 @@ export default function EditorContentPanel({
     const copy = [...folders];
     const [moved] = copy.splice(idx, 1);
     copy.splice(targetIdx, 0, moved);
-    await onReorderFolders(copy);
+    setActionError(null);
+    try {
+      await onReorderFolders(copy);
+    } catch (err) {
+      setActionError(getSafeErrorMessage(err, 'No se pudo reordenar las carpetas.'));
+    }
   };
 
   const handleMoveItem = async (idx: number, dir: -1 | 1) => {
@@ -238,7 +258,12 @@ export default function EditorContentPanel({
     const copy = [...folderItems];
     const [moved] = copy.splice(idx, 1);
     copy.splice(targetIdx, 0, moved);
-    await onReorderItems(copy);
+    setActionError(null);
+    try {
+      await onReorderItems(copy);
+    } catch (err) {
+      setActionError(getSafeErrorMessage(err, 'No se pudo reordenar los archivos.'));
+    }
   };
 
   const handleIncomingDocFiles = async (files: File[]) => {
@@ -249,7 +274,7 @@ export default function EditorContentPanel({
         setUploadProgress({ label: `Subiendo ${fileName}`, percent });
       });
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(getSafeErrorMessage(err, 'No se pudieron subir los archivos.'));
     } finally {
       setUploadProgress(null);
     }
@@ -414,13 +439,20 @@ export default function EditorContentPanel({
                         <button
                           type="button"
                           onClick={async () => {
-                            await onUpdateFolder(
-                              folder.id,
-                              editFolderName,
-                              editFolderIcon,
-                              folder.order,
-                            );
-                            setEditingFolderId(null);
+                            setActionError(null);
+                            try {
+                              await onUpdateFolder(
+                                folder.id,
+                                editFolderName,
+                                editFolderIcon,
+                                folder.order,
+                              );
+                              setEditingFolderId(null);
+                            } catch (err) {
+                              setActionError(
+                                getSafeErrorMessage(err, 'No se pudo actualizar la carpeta.'),
+                              );
+                            }
                           }}
                           className="rounded bg-slate-950 px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer"
                         >
@@ -487,7 +519,16 @@ export default function EditorContentPanel({
                         </button>
                         <button
                           type="button"
-                          onClick={() => void onDeleteFolder(folder.id)}
+                          onClick={async () => {
+                            setActionError(null);
+                            try {
+                              await onDeleteFolder(folder.id);
+                            } catch (err) {
+                              setActionError(
+                                getSafeErrorMessage(err, 'No se pudo eliminar la carpeta.'),
+                              );
+                            }
+                          }}
                           className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
                           title="Eliminar carpeta"
                         >
@@ -554,10 +595,17 @@ export default function EditorContentPanel({
                   type="button"
                   disabled={!textTitle.trim() && !textContent.trim()}
                   onClick={async () => {
-                    await onCreateTextItem(activeFolder.id, textTitle, textContent);
-                    setTextTitle('');
-                    setTextContent('');
-                    setShowTextForm(false);
+                    setActionError(null);
+                    try {
+                      await onCreateTextItem(activeFolder.id, textTitle, textContent);
+                      setTextTitle('');
+                      setTextContent('');
+                      setShowTextForm(false);
+                    } catch (err) {
+                      setActionError(
+                        getSafeErrorMessage(err, 'No se pudo guardar la nota de texto.'),
+                      );
+                    }
                   }}
                   className="rounded-lg bg-violet-600 px-3 py-1 text-[11px] font-medium text-white disabled:opacity-40 cursor-pointer"
                 >
@@ -717,14 +765,21 @@ export default function EditorContentPanel({
                             <button
                               type="button"
                               onClick={async () => {
-                                await onUpdateItem(item, {
-                                  name: editItemTitle || item.name,
-                                  title: editItemTitle,
-                                  type: editItemType,
-                                  content: editItemContent,
-                                  allowDownload: editItemAllowDownload,
-                                });
-                                setEditingItemId(null);
+                                setActionError(null);
+                                try {
+                                  await onUpdateItem(item, {
+                                    name: editItemTitle || item.name,
+                                    title: editItemTitle,
+                                    type: editItemType,
+                                    content: editItemContent,
+                                    allowDownload: editItemAllowDownload,
+                                  });
+                                  setEditingItemId(null);
+                                } catch (err) {
+                                  setActionError(
+                                    getSafeErrorMessage(err, 'No se pudo actualizar el elemento.'),
+                                  );
+                                }
                               }}
                               className="rounded bg-slate-950 px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer"
                             >
@@ -788,7 +843,16 @@ export default function EditorContentPanel({
                           </button>
                           <button
                             type="button"
-                            onClick={() => void onDeleteItem(item)}
+                            onClick={async () => {
+                              setActionError(null);
+                              try {
+                                await onDeleteItem(item);
+                              } catch (err) {
+                                setActionError(
+                                  getSafeErrorMessage(err, 'No se pudo eliminar el elemento.'),
+                                );
+                              }
+                            }}
                             className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
                             title="Eliminar"
                           >
@@ -811,8 +875,15 @@ export default function EditorContentPanel({
             onChange={async (e) => {
               const file = e.target.files?.[0];
               if (file && replaceTargetItem) {
-                await onReplaceItemFile(replaceTargetItem, file);
-                setEditingItemId(null);
+                setActionError(null);
+                try {
+                  await onReplaceItemFile(replaceTargetItem, file);
+                  setEditingItemId(null);
+                } catch (err) {
+                  setActionError(
+                    getSafeErrorMessage(err, 'No se pudo reemplazar el archivo.'),
+                  );
+                }
               }
               setReplaceTargetItem(null);
               e.target.value = '';

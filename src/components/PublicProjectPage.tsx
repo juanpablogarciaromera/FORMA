@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import type * as THREE from 'three';
+import { getSafeErrorMessage } from '../lib/firebase';
 import { disposeObject3D, loadModelFromRemoteAssets } from '../lib/modelLoader';
 import {
   fetchPublicProjectByRoute,
@@ -229,7 +230,9 @@ export default function PublicProjectPage({
         }
       } catch (err) {
         if (!cancelled) {
-          setErrorMessage(err instanceof Error ? err.message : String(err));
+          setErrorMessage(
+            getSafeErrorMessage(err, 'No se pudo cargar este proyecto compartido.'),
+          );
         }
       } finally {
         if (!cancelled) {

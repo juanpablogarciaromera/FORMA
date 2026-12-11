@@ -23,6 +23,7 @@ import {
   FLOOR_MATERIALS,
   getFloorMaterialById,
 } from '../lib/floorMaterials';
+import { getSafeErrorMessage } from '../lib/firebase';
 import { formatBytes } from '../lib/modelLoader';
 import {
   PLATFORM_EDGE_STYLES,
@@ -264,7 +265,7 @@ export default function PlatformInspectorSection({
       clearStagedFile();
     } catch (err) {
       setFileError(
-        err instanceof Error ? err.message : 'No se pudo aplicar la textura en la plataforma.',
+        getSafeErrorMessage(err, 'No se pudo aplicar la textura en la plataforma.'),
       );
     }
   };

@@ -12,6 +12,7 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type DocumentReference,
 } from 'firebase/firestore';
 import {
   deleteObject,
@@ -54,7 +55,134 @@ import {
   type WallSettings,
 } from '../types/model3d';
 import { readImageDimensions } from './environmentLibrary';
-import { auth, db, handleFirestoreError, OperationType, storage } from './firebase';
+import {
+  auth,
+  db,
+  getSafeErrorMessage,
+  handleFirestoreError,
+  OperationType,
+  storage,
+} from './firebase';
+
+export const FIRESTORE_BATCH_LIMIT = 400;
+
+export type FirestoreBatchOp =
+  | { type: 'set'; ref: DocumentReference; data: Record<string, unknown> }
+  | { type: 'update'; ref: DocumentReference; data: Record<string, unknown> }
+  | { type: 'delete'; ref: DocumentReference };
+
+/**
+ * Splits large Firestore write sets into sequential chunks below Firestore's 500-op batch ceiling.
+ */
+export async function commitFirestoreBatchChunks(
+  ops: FirestoreBatchOp[],
+  chunkSize = FIRESTORE_BATCH_LIMIT,
+): Promise<void> {
+  if (ops.length === 0) return;
+  const safeSize = Math.max(1, Math.min(450, Math.floor(chunkSize)));
+  for (let i = 0; i < ops.length; i += safeSize) {
+    const chunk = ops.slice(i, i + safeSize);
+    const batch = writeBatch(db);
+    for (const op of chunk) {
+      if (op.type === 'set') {
+        batch.set(op.ref, op.data);
+      } else if (op.type === 'update') {
+        batch.update(op.ref, op.data);
+      } else {
+        batch.delete(op.ref);
+      }
+    }
+    await batch.commit();
+  }
+}
+
+function isRealStoragePath(storagePath: string | null | undefined): storagePath is string {
+  return Boolean(storagePath && storagePath.startsWith('users/'));
+}
+
+async function deleteStoragePathsBestEffort(
+  paths: Iterable<string | null | undefined>,
+  concurrency = 6,
+): Promise<void> {
+  const uniquePaths = Array.from(
+    new Set(Array.from(paths).filter((p): p is string => isRealStoragePath(p))),
+  );
+  if (uniquePaths.length === 0) return;
+
+  for (let i = 0; i < uniquePaths.length; i += concurrency) {
+    const slice = uniquePaths.slice(i, i + concurrency);
+    await Promise.allSettled(slice.map((p) => deleteObject(ref(storage, p))));
+  }
+}
+
+async function getPublishedProtectedAssetPaths(
+  projectId: string,
+  ownerId: string,
+): Promise<Set<string>> {
+  const protectedPaths = new Set<string>();
+  try {
+    const projSnap = await getDoc(doc(db, 'projects', projectId));
+    if (!projSnap.exists()) return protectedPaths;
+    const proj = projSnap.data() as SavedProject;
+    if (!proj.shareId || (proj.publishedVersion ?? 0) <= 0) return protectedPaths;
+
+    const [pubSnap, pubAssetsSnap] = await Promise.all([
+      getDoc(doc(db, 'publishedProjects', proj.shareId)),
+      getDocs(
+        query(
+          collection(db, 'publishedProjects', proj.shareId, 'assets'),
+          where('ownerId', '==', ownerId),
+          limit(500),
+        ),
+      ),
+    ]);
+    if (pubSnap.exists()) {
+      const pubData = pubSnap.data() as PublishedProject;
+      if (pubData.primaryStoragePath) protectedPaths.add(pubData.primaryStoragePath);
+    }
+    pubAssetsSnap.docs.forEach((d) => {
+      const data = d.data() as SavedProjectAsset;
+      if (data.storagePath) protectedPaths.add(data.storagePath);
+    });
+  } catch {
+    // Non-fatal: keep empty set if check fails
+  }
+  return protectedPaths;
+}
+
+async function isStoragePathUsedByPublishedItems(
+  projectId: string,
+  ownerId: string,
+  storagePaths: string[],
+): Promise<Set<string>> {
+  const used = new Set<string>();
+  const targets = new Set(storagePaths.filter((p) => isRealStoragePath(p)));
+  if (targets.size === 0) return used;
+  try {
+    const projSnap = await getDoc(doc(db, 'projects', projectId));
+    if (!projSnap.exists()) return used;
+    const proj = projSnap.data() as SavedProject;
+    if (!proj.shareId || (proj.publishedVersion ?? 0) <= 0) return used;
+
+    const pubItemsSnap = await getDocs(
+      query(
+        collection(db, 'publishedProjects', proj.shareId, 'items'),
+        where('ownerId', '==', ownerId),
+        limit(500),
+      ),
+    );
+    pubItemsSnap.docs.forEach((d) => {
+      const data = d.data() as FolderItem;
+      if (data.storagePath && targets.has(data.storagePath)) {
+        used.add(data.storagePath);
+      }
+    });
+  } catch {
+    // If check fails, err on the side of preserving live paths
+    targets.forEach((p) => used.add(p));
+  }
+  return used;
+}
 
 function makeSafeId(prefix: string): string {
   const rand =
@@ -482,13 +610,12 @@ function formatStorageErrorMessage(err: unknown, contextLabel: string): string {
     typeof err === 'object' && err !== null && 'code' in err
       ? String((err as { code?: unknown }).code || '')
       : '';
-  const msg = err instanceof Error ? err.message : String(err);
+  const safeMsg = getSafeErrorMessage(err, 'No se pudo completar la operación.');
 
   if (
     code === 'storage/bucket-not-found' ||
     code === 'storage/project-not-found' ||
-    (code === 'storage/unknown' && /404|not found/i.test(msg)) ||
-    /404/.test(msg)
+    (code === 'storage/unknown' && /404|not found/i.test(safeMsg))
   ) {
     return `Firebase Storage no está habilitado o su bucket no existe en el proyecto (${contextLabel}).`;
   }
@@ -498,7 +625,7 @@ function formatStorageErrorMessage(err: unknown, contextLabel: string): string {
   if (code === 'storage/quota-exceeded') {
     return `Se superó la cuota de Firebase Storage (${contextLabel}).`;
   }
-  return `Error al subir ${contextLabel} a Firebase Storage (${msg}).`;
+  return `Error al subir ${contextLabel} a Firebase Storage: ${safeMsg}`;
 }
 
 export async function uploadGalleryImage(
@@ -598,17 +725,13 @@ export async function deleteGalleryImage(
   projectId: string,
   image: Pick<PersonalGalleryImage, 'id' | 'storagePath'>,
 ): Promise<void> {
-  if (image.storagePath) {
-    try {
-      await deleteObject(ref(storage, image.storagePath));
-    } catch {
-      // Ignore missing Storage object
-    }
-  }
   try {
     await deleteDoc(doc(db, 'projects', projectId, 'galleryImages', image.id));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `projects/${projectId}/galleryImages/${image.id}`);
+  }
+  if (isRealStoragePath(image.storagePath)) {
+    await deleteStoragePathsBestEffort([image.storagePath]);
   }
 }
 
@@ -771,6 +894,7 @@ export async function saveModelProjectToFirebase(
   };
 
   const uploadedAssets: SavedProjectAsset[] = [];
+  const uploadedStoragePaths: string[] = [];
 
   for (let i = 0; i < allLocalAssets.length; i++) {
     const local = allLocalAssets[i];
@@ -788,11 +912,10 @@ export async function saveModelProjectToFirebase(
           reportAggregateProgress(local.fileName);
         },
       );
+      uploadedStoragePaths.push(storagePath);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(
-        `Error al subir "${local.relativePath}" a Firebase Storage (${msg}). Verifica que Firebase Storage esté habilitado en tu proyecto.`,
-      );
+      await deleteStoragePathsBestEffort(uploadedStoragePaths);
+      throw new Error(formatStorageErrorMessage(err, `"${local.relativePath}"`));
     }
 
     uploadedAssets.push({
@@ -893,15 +1016,17 @@ export async function saveModelProjectToFirebase(
   try {
     await setDoc(doc(db, 'projects', projectId), projectDocData);
 
-    const batch = writeBatch(db);
-    for (const asset of uploadedAssets) {
-      batch.set(doc(db, 'projects', projectId, 'assets', asset.id), {
+    const ops: FirestoreBatchOp[] = uploadedAssets.map((asset) => ({
+      type: 'set',
+      ref: doc(db, 'projects', projectId, 'assets', asset.id),
+      data: {
         ...asset,
         createdAt: serverTimestamp(),
-      });
-    }
-    await batch.commit();
+      },
+    }));
+    await commitFirestoreBatchChunks(ops);
   } catch (err) {
+    await deleteStoragePathsBestEffort(uploadedStoragePaths);
     handleFirestoreError(err, OperationType.WRITE, `projects/${projectId}`);
   }
 
@@ -1137,6 +1262,7 @@ export async function replaceProjectModelAssets(
   if (!user) throw new Error('Sesión requerida para reemplazar el modelo.');
 
   const oldAssets = await fetchProjectAssets(projectId);
+  const protectedPaths = await getPublishedProtectedAssetPaths(projectId, user.uid);
   const allLocalAssets = [bundle.primaryAsset, ...bundle.companions];
   const totalBytes = Math.max(
     1,
@@ -1146,74 +1272,96 @@ export async function replaceProjectModelAssets(
   const versionTag = `v_${Date.now().toString(36)}`;
 
   const uploadedAssets: SavedProjectAsset[] = [];
+  const newlyUploadedPaths: string[] = [];
   for (let i = 0; i < allLocalAssets.length; i++) {
     const local = allLocalAssets[i];
     const cleanRel = local.relativePath.replace(/^\/+/, '');
     const storagePath = `${storagePrefix}/${versionTag}/${cleanRel}`;
-    const downloadUrl = await uploadFileToStorage(
-      storagePath,
-      local.file,
-      local.mimeType,
-      (bytes) => {
-        loadedByIndex[i] = bytes;
-        const sum = loadedByIndex.reduce((a, b) => a + b, 0);
-        onUploadProgress?.(
-          Math.min(90, Math.round((sum / totalBytes) * 90)),
-          `Subiendo nuevo modelo: ${local.fileName}`,
-        );
-      },
-    );
-    uploadedAssets.push({
-      id: makeSafeId(`ast_${i}`),
-      projectId,
-      ownerId: user.uid,
-      isPublic: false,
-      role: local.role,
-      fileName: local.fileName,
-      relativePath: cleanRel,
-      storagePath,
-      downloadUrl,
-      mimeType: local.mimeType,
-      sizeBytes: local.sizeBytes,
-    });
+    try {
+      const downloadUrl = await uploadFileToStorage(
+        storagePath,
+        local.file,
+        local.mimeType,
+        (bytes) => {
+          loadedByIndex[i] = bytes;
+          const sum = loadedByIndex.reduce((a, b) => a + b, 0);
+          onUploadProgress?.(
+            Math.min(90, Math.round((sum / totalBytes) * 90)),
+            `Subiendo nuevo modelo: ${local.fileName}`,
+          );
+        },
+      );
+      newlyUploadedPaths.push(storagePath);
+      uploadedAssets.push({
+        id: makeSafeId(`ast_${i}`),
+        projectId,
+        ownerId: user.uid,
+        isPublic: false,
+        role: local.role,
+        fileName: local.fileName,
+        relativePath: cleanRel,
+        storagePath,
+        downloadUrl,
+        mimeType: local.mimeType,
+        sizeBytes: local.sizeBytes,
+      });
+    } catch (err) {
+      await deleteStoragePathsBestEffort(newlyUploadedPaths);
+      throw new Error(formatStorageErrorMessage(err, `"${local.relativePath}"`));
+    }
   }
 
   const primary = uploadedAssets[0];
   try {
-    await updateDoc(doc(db, 'projects', projectId), {
-      format: bundle.format,
-      primaryFileName: primary.fileName,
-      primaryFilePath: primary.relativePath,
-      primaryStoragePath: primary.storagePath,
-      primaryDownloadUrl: primary.downloadUrl,
-      primarySizeBytes: primary.sizeBytes,
-      hasMtl: bundle.hasMtl,
-      companionCount: bundle.companions.length,
-      meshCount: stats.meshCount,
-      vertexCount: stats.vertexCount,
-      triangleCount: stats.triangleCount,
-      boundsWidth: Number(orientedBounds.width.toFixed(4)),
-      boundsHeight: Number(orientedBounds.height.toFixed(4)),
-      boundsDepth: Number(orientedBounds.depth.toFixed(4)),
-      publicationStatus: 'pending_changes',
-      draftVersion,
-      updatedAt: serverTimestamp(),
-    });
-
-    const batch = writeBatch(db);
-    for (const oldAsset of oldAssets) {
-      batch.delete(doc(db, 'projects', projectId, 'assets', oldAsset.id));
-    }
-    for (const asset of uploadedAssets) {
-      batch.set(doc(db, 'projects', projectId, 'assets', asset.id), {
-        ...asset,
-        createdAt: serverTimestamp(),
-      });
-    }
-    await batch.commit();
+    const ops: FirestoreBatchOp[] = [
+      ...oldAssets.map((oldAsset) => ({
+        type: 'delete' as const,
+        ref: doc(db, 'projects', projectId, 'assets', oldAsset.id),
+      })),
+      ...uploadedAssets.map((asset) => ({
+        type: 'set' as const,
+        ref: doc(db, 'projects', projectId, 'assets', asset.id),
+        data: {
+          ...asset,
+          createdAt: serverTimestamp(),
+        },
+      })),
+      {
+        type: 'update',
+        ref: doc(db, 'projects', projectId),
+        data: {
+          format: bundle.format,
+          primaryFileName: primary.fileName,
+          primaryFilePath: primary.relativePath,
+          primaryStoragePath: primary.storagePath,
+          primaryDownloadUrl: primary.downloadUrl,
+          primarySizeBytes: primary.sizeBytes,
+          hasMtl: bundle.hasMtl,
+          companionCount: bundle.companions.length,
+          meshCount: stats.meshCount,
+          vertexCount: stats.vertexCount,
+          triangleCount: stats.triangleCount,
+          boundsWidth: Number(orientedBounds.width.toFixed(4)),
+          boundsHeight: Number(orientedBounds.height.toFixed(4)),
+          boundsDepth: Number(orientedBounds.depth.toFixed(4)),
+          publicationStatus: 'pending_changes',
+          draftVersion,
+          updatedAt: serverTimestamp(),
+        },
+      },
+    ];
+    await commitFirestoreBatchChunks(ops);
   } catch (err) {
+    await deleteStoragePathsBestEffort(newlyUploadedPaths);
     handleFirestoreError(err, OperationType.UPDATE, `projects/${projectId}`);
   }
+
+  // Clean up obsolete Storage files that are not used by the new model or live published snapshot
+  const newPathSet = new Set(newlyUploadedPaths);
+  const obsoleteOldPaths = oldAssets
+    .map((a) => a.storagePath)
+    .filter((p) => isRealStoragePath(p) && !newPathSet.has(p) && !protectedPaths.has(p));
+  void deleteStoragePathsBestEffort(obsoleteOldPaths);
 
   onUploadProgress?.(100, 'Modelo reemplazado en el borrador');
   return {
@@ -1280,14 +1428,15 @@ export async function reorderProjectFolders(
   orderedFolders: ProjectFolder[],
 ): Promise<void> {
   try {
-    const batch = writeBatch(db);
-    orderedFolders.forEach((folder, index) => {
-      batch.update(doc(db, 'projects', projectId, 'folders', folder.id), {
+    const ops: FirestoreBatchOp[] = orderedFolders.map((folder, index) => ({
+      type: 'update',
+      ref: doc(db, 'projects', projectId, 'folders', folder.id),
+      data: {
         order: index,
         updatedAt: serverTimestamp(),
-      });
-    });
-    await batch.commit();
+      },
+    }));
+    await commitFirestoreBatchChunks(ops);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `projects/${projectId}/folders`);
   }
@@ -1298,26 +1447,32 @@ export async function deleteProjectFolder(
   folderId: string,
   itemsInFolder: FolderItem[],
 ): Promise<void> {
-  for (const item of itemsInFolder) {
-    if (item.storagePath) {
-      try {
-        await deleteObject(ref(storage, item.storagePath));
-      } catch {
-        // Ignore missing storage object
-      }
-    }
-  }
+  const uid = auth.currentUser?.uid || '';
+  const candidatePaths = itemsInFolder
+    .map((item) => item.storagePath)
+    .filter((p): p is string => isRealStoragePath(p));
+  const publishedUsed = uid
+    ? await isStoragePathUsedByPublishedItems(projectId, uid, candidatePaths)
+    : new Set<string>();
 
   try {
-    const batch = writeBatch(db);
-    for (const item of itemsInFolder) {
-      batch.delete(doc(db, 'projects', projectId, 'items', item.id));
-    }
-    batch.delete(doc(db, 'projects', projectId, 'folders', folderId));
-    await batch.commit();
+    const ops: FirestoreBatchOp[] = [
+      ...itemsInFolder.map((item) => ({
+        type: 'delete' as const,
+        ref: doc(db, 'projects', projectId, 'items', item.id),
+      })),
+      {
+        type: 'delete',
+        ref: doc(db, 'projects', projectId, 'folders', folderId),
+      },
+    ];
+    await commitFirestoreBatchChunks(ops);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `projects/${projectId}/folders/${folderId}`);
   }
+
+  const removablePaths = candidatePaths.filter((p) => !publishedUsed.has(p));
+  void deleteStoragePathsBestEffort(removablePaths);
 }
 
 export async function uploadFolderFileItem(
@@ -1337,10 +1492,15 @@ export async function uploadFolderFileItem(
   const mimeType =
     file.type || (itemType === 'pdf' ? 'application/pdf' : 'image/png');
 
-  const downloadUrl = await uploadFileToStorage(storagePath, file, mimeType, (loaded) => {
-    const pct = Math.min(99, Math.round((loaded / Math.max(1, file.size)) * 100));
-    onProgress?.(pct);
-  });
+  let downloadUrl = '';
+  try {
+    downloadUrl = await uploadFileToStorage(storagePath, file, mimeType, (loaded) => {
+      const pct = Math.min(99, Math.round((loaded / Math.max(1, file.size)) * 100));
+      onProgress?.(pct);
+    });
+  } catch (err) {
+    throw new Error(formatStorageErrorMessage(err, `"${file.name}"`));
+  }
 
   const payload = {
     id: itemId,
@@ -1366,6 +1526,7 @@ export async function uploadFolderFileItem(
     onProgress?.(100);
     return payload;
   } catch (err) {
+    await deleteStoragePathsBestEffort([storagePath]);
     handleFirestoreError(err, OperationType.CREATE, `projects/${projectId}/items/${itemId}`);
   }
 }
@@ -1464,16 +1625,13 @@ export async function replaceFolderItemFile(
     120,
   );
 
-  const downloadUrl = await uploadFileToStorage(newStoragePath, newFile, mimeType, (loaded) => {
-    onProgress?.(Math.min(99, Math.round((loaded / Math.max(1, newFile.size)) * 100)));
-  });
-
-  if (item.storagePath) {
-    try {
-      await deleteObject(ref(storage, item.storagePath));
-    } catch {
-      // Ignore old missing file
-    }
+  let downloadUrl = '';
+  try {
+    downloadUrl = await uploadFileToStorage(newStoragePath, newFile, mimeType, (loaded) => {
+      onProgress?.(Math.min(99, Math.round((loaded / Math.max(1, newFile.size)) * 100)));
+    });
+  } catch (err) {
+    throw new Error(formatStorageErrorMessage(err, `"${newFile.name}"`));
   }
 
   const nextItem: FolderItem = {
@@ -1502,11 +1660,22 @@ export async function replaceFolderItemFile(
       order: nextItem.order,
       updatedAt: serverTimestamp(),
     });
-    onProgress?.(100);
-    return nextItem;
   } catch (err) {
+    await deleteStoragePathsBestEffort([newStoragePath]);
     handleFirestoreError(err, OperationType.UPDATE, `projects/${projectId}/items/${item.id}`);
   }
+
+  if (isRealStoragePath(item.storagePath) && item.storagePath !== newStoragePath) {
+    const usedByPub = await isStoragePathUsedByPublishedItems(projectId, user.uid, [
+      item.storagePath,
+    ]);
+    if (!usedByPub.has(item.storagePath)) {
+      void deleteStoragePathsBestEffort([item.storagePath]);
+    }
+  }
+
+  onProgress?.(100);
+  return nextItem;
 }
 
 export async function reorderFolderItems(
@@ -1514,31 +1683,35 @@ export async function reorderFolderItems(
   orderedItems: FolderItem[],
 ): Promise<void> {
   try {
-    const batch = writeBatch(db);
-    orderedItems.forEach((item, index) => {
-      batch.update(doc(db, 'projects', projectId, 'items', item.id), {
+    const ops: FirestoreBatchOp[] = orderedItems.map((item, index) => ({
+      type: 'update',
+      ref: doc(db, 'projects', projectId, 'items', item.id),
+      data: {
         order: index,
         updatedAt: serverTimestamp(),
-      });
-    });
-    await batch.commit();
+      },
+    }));
+    await commitFirestoreBatchChunks(ops);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `projects/${projectId}/items`);
   }
 }
 
 export async function deleteFolderItem(projectId: string, item: FolderItem): Promise<void> {
-  if (item.storagePath) {
-    try {
-      await deleteObject(ref(storage, item.storagePath));
-    } catch {
-      // Ignore missing Storage file
-    }
-  }
+  const uid = auth.currentUser?.uid || '';
+  const usedByPub =
+    uid && isRealStoragePath(item.storagePath)
+      ? await isStoragePathUsedByPublishedItems(projectId, uid, [item.storagePath])
+      : new Set<string>();
+
   try {
     await deleteDoc(doc(db, 'projects', projectId, 'items', item.id));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `projects/${projectId}/items/${item.id}`);
+  }
+
+  if (isRealStoragePath(item.storagePath) && !usedByPub.has(item.storagePath)) {
+    void deleteStoragePathsBestEffort([item.storagePath]);
   }
 }
 
@@ -1584,7 +1757,11 @@ export async function publishProjectSnapshot(
   const shareId = input.project.shareId || generatePermanentShareId();
   const nextVersion = (input.project.publishedVersion ?? 0) + 1;
 
+  const prePublishStatus: PublicationStatus =
+    (input.project.publishedVersion ?? 0) > 0 ? 'pending_changes' : 'draft';
+
   // 1. Save latest draft first so /projects/{projectId} is fully synced and has shareId
+  // Keep publicationStatus non-published until snapshot commit succeeds in step 5
   await saveEditorDraftState(projectId, {
     name: input.name,
     category: input.category,
@@ -1604,7 +1781,7 @@ export async function publishProjectSnapshot(
     wallSettings: input.wallSettings,
     sceneBackdropSettings: input.sceneBackdropSettings,
     orientedBounds: input.orientedBounds,
-    publicationStatus: 'published',
+    publicationStatus: prePublishStatus,
     draftVersion: (input.project.draftVersion ?? 1) + 1,
     shareId,
   });
@@ -1697,21 +1874,22 @@ export async function publishProjectSnapshot(
     handleFirestoreError(err, OperationType.WRITE, `publishedProjects/${shareId}`);
   }
 
-  // 4. Sync published subcollections (assets, non-empty folders, items)
+  // 4. Sync published subcollections (assets, non-empty folders, items) using chunked batches
+  const stalePublishedStoragePaths: string[] = [];
   try {
     const [existingAssetsSnap, existingFoldersSnap, existingItemsSnap] = await Promise.all([
       getDocs(
         query(
           collection(db, 'publishedProjects', shareId, 'assets'),
           where('ownerId', '==', user.uid),
-          limit(200),
+          limit(500),
         ),
       ),
       getDocs(
         query(
           collection(db, 'publishedProjects', shareId, 'folders'),
           where('ownerId', '==', user.uid),
-          limit(200),
+          limit(500),
         ),
       ),
       getDocs(
@@ -1723,81 +1901,115 @@ export async function publishProjectSnapshot(
       ),
     ]);
 
-    const batch = writeBatch(db);
     const nextAssetIds = new Set(assets.map((a) => a.id));
+    const nextAssetStoragePaths = new Set(assets.map((a) => a.storagePath));
     const nextFolderIds = new Set(nonEmptyFolders.map((f) => f.id));
     const nextItemIds = new Set(publishableItems.map((i) => i.id));
+    const activeDraftItemStoragePaths = new Set(
+      items.map((i) => i.storagePath).filter((p): p is string => Boolean(p)),
+    );
+
+    const ops: FirestoreBatchOp[] = [];
 
     existingAssetsSnap.docs.forEach((d) => {
-      if (!nextAssetIds.has(d.id)) batch.delete(d.ref);
+      const oldAsset = d.data() as SavedProjectAsset;
+      if (oldAsset.storagePath && !nextAssetStoragePaths.has(oldAsset.storagePath)) {
+        stalePublishedStoragePaths.push(oldAsset.storagePath);
+      }
+      if (!nextAssetIds.has(d.id)) {
+        ops.push({ type: 'delete', ref: d.ref });
+      }
     });
     existingFoldersSnap.docs.forEach((d) => {
-      if (!nextFolderIds.has(d.id)) batch.delete(d.ref);
+      if (!nextFolderIds.has(d.id)) {
+        ops.push({ type: 'delete', ref: d.ref });
+      }
     });
     existingItemsSnap.docs.forEach((d) => {
-      if (!nextItemIds.has(d.id)) batch.delete(d.ref);
+      const oldItem = d.data() as FolderItem;
+      if (
+        oldItem.storagePath &&
+        !activeDraftItemStoragePaths.has(oldItem.storagePath)
+      ) {
+        stalePublishedStoragePaths.push(oldItem.storagePath);
+      }
+      if (!nextItemIds.has(d.id)) {
+        ops.push({ type: 'delete', ref: d.ref });
+      }
     });
 
     assets.forEach((asset) => {
-      batch.set(doc(db, 'publishedProjects', shareId, 'assets', asset.id), {
-        id: asset.id,
-        shareId,
-        projectId,
-        ownerId: user.uid,
-        isPublished: Boolean(input.isPublic),
-        role: asset.role,
-        fileName: asset.fileName,
-        relativePath: asset.relativePath,
-        storagePath: asset.storagePath,
-        downloadUrl: asset.downloadUrl,
-        mimeType: asset.mimeType,
-        sizeBytes: asset.sizeBytes,
-        createdAt: serverTimestamp(),
+      ops.push({
+        type: 'set',
+        ref: doc(db, 'publishedProjects', shareId, 'assets', asset.id),
+        data: {
+          id: asset.id,
+          shareId,
+          projectId,
+          ownerId: user.uid,
+          isPublished: Boolean(input.isPublic),
+          role: asset.role,
+          fileName: asset.fileName,
+          relativePath: asset.relativePath,
+          storagePath: asset.storagePath,
+          downloadUrl: asset.downloadUrl,
+          mimeType: asset.mimeType,
+          sizeBytes: asset.sizeBytes,
+          createdAt: serverTimestamp(),
+        },
       });
     });
 
     nonEmptyFolders.forEach((folder, idx) => {
-      batch.set(doc(db, 'publishedProjects', shareId, 'folders', folder.id), {
-        id: folder.id,
-        shareId,
-        projectId,
-        ownerId: user.uid,
-        isPublished: Boolean(input.isPublic),
-        name: folder.name,
-        icon: folder.icon,
-        order: idx,
-        updatedAt: serverTimestamp(),
+      ops.push({
+        type: 'set',
+        ref: doc(db, 'publishedProjects', shareId, 'folders', folder.id),
+        data: {
+          id: folder.id,
+          shareId,
+          projectId,
+          ownerId: user.uid,
+          isPublished: Boolean(input.isPublic),
+          name: folder.name,
+          icon: folder.icon,
+          order: idx,
+          updatedAt: serverTimestamp(),
+        },
       });
     });
 
     publishableItems.forEach((item) => {
-      batch.set(doc(db, 'publishedProjects', shareId, 'items', item.id), {
-        id: item.id,
-        shareId,
-        projectId,
-        folderId: item.folderId,
-        ownerId: user.uid,
-        isPublished: Boolean(input.isPublic),
-        name: item.name,
-        type: item.type,
-        storagePath: item.storagePath,
-        downloadUrl: item.downloadUrl,
-        mimeType: item.mimeType,
-        sizeBytes: item.sizeBytes,
-        title: item.title,
-        content: item.content,
-        allowDownload: item.allowDownload,
-        order: item.order,
-        updatedAt: serverTimestamp(),
+      ops.push({
+        type: 'set',
+        ref: doc(db, 'publishedProjects', shareId, 'items', item.id),
+        data: {
+          id: item.id,
+          shareId,
+          projectId,
+          folderId: item.folderId,
+          ownerId: user.uid,
+          isPublished: Boolean(input.isPublic),
+          name: item.name,
+          type: item.type,
+          storagePath: item.storagePath,
+          downloadUrl: item.downloadUrl,
+          mimeType: item.mimeType,
+          sizeBytes: item.sizeBytes,
+          title: item.title,
+          content: item.content,
+          allowDownload: item.allowDownload,
+          order: item.order,
+          updatedAt: serverTimestamp(),
+        },
       });
     });
 
-    await batch.commit();
+    await commitFirestoreBatchChunks(ops);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `publishedProjects/${shareId}/snapshot`);
   }
 
-  // 5. Record publishedVersion & publishedAt on draft project
+  // 5. Record publishedVersion & publishedAt on draft project only after snapshot is committed
   try {
     const projectUpdate: Record<string, unknown> = {
       publicationStatus: 'published',
@@ -1810,6 +2022,11 @@ export async function publishProjectSnapshot(
     await updateDoc(doc(db, 'projects', projectId), projectUpdate);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `projects/${projectId}`);
+  }
+
+  // 6. Clean up previous published asset/item Storage files that are no longer referenced
+  if (stalePublishedStoragePaths.length > 0) {
+    void deleteStoragePathsBestEffort(stalePublishedStoragePaths);
   }
 
   return {
@@ -1838,13 +2055,13 @@ export async function fetchPublishedProjectByShareId(shareId: string): Promise<{
   try {
     snap = await getDoc(doc(db, 'publishedProjects', cleanShareId));
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('insufficient')) {
+    const msg = getSafeErrorMessage(err, 'No se pudo consultar el proyecto.');
+    if (msg.toLowerCase().includes('permiso') || msg.toLowerCase().includes('privado')) {
       throw new Error(
         'Este proyecto es privado o aún no fue publicado para acceso público.',
       );
     }
-    throw new Error(`No se pudo consultar el proyecto (${msg}).`);
+    throw new Error(msg);
   }
 
   if (!snap.exists()) {
@@ -1936,13 +2153,13 @@ export async function fetchPublicProjectByRoute(
   try {
     snap = await getDoc(doc(db, 'projects', cleanId));
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('insufficient')) {
+    const msg = getSafeErrorMessage(err, 'No se pudo consultar el proyecto.');
+    if (msg.toLowerCase().includes('permiso') || msg.toLowerCase().includes('privado')) {
       throw new Error(
         'Este proyecto es privado o requiere su enlace permanente publicado (/p/...).',
       );
     }
-    throw new Error(`No se pudo consultar el proyecto (${msg}).`);
+    throw new Error(msg);
   }
 
   if (!snap.exists()) {
@@ -2033,17 +2250,22 @@ export async function setProjectVisibility(
       fetchProjectAssets(projectId),
     ]);
     const proj = projSnap.data() as SavedProject | undefined;
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'projects', projectId), {
-      isPublic,
-      updatedAt: serverTimestamp(),
-    });
-    for (const asset of assets) {
-      batch.update(doc(db, 'projects', projectId, 'assets', asset.id), {
-        isPublic,
-      });
-    }
-    await batch.commit();
+    const ops: FirestoreBatchOp[] = [
+      {
+        type: 'update',
+        ref: doc(db, 'projects', projectId),
+        data: {
+          isPublic,
+          updatedAt: serverTimestamp(),
+        },
+      },
+      ...assets.map((asset) => ({
+        type: 'update' as const,
+        ref: doc(db, 'projects', projectId, 'assets', asset.id),
+        data: { isPublic },
+      })),
+    ];
+    await commitFirestoreBatchChunks(ops);
 
     if (proj?.shareId && (proj.publishedVersion ?? 0) > 0) {
       const pubRef = doc(db, 'publishedProjects', proj.shareId);
@@ -2061,6 +2283,11 @@ export async function setProjectVisibility(
 }
 
 export async function deleteSavedProject(project: SavedProject): Promise<void> {
+  const uid = auth.currentUser?.uid || '';
+  if (!uid) {
+    throw new Error('Debes iniciar sesión para eliminar este proyecto.');
+  }
+
   const [assets, folders, items, galleryImages, presets] = await Promise.all([
     fetchProjectAssets(project.id),
     fetchProjectFolders(project.id),
@@ -2069,76 +2296,101 @@ export async function deleteSavedProject(project: SavedProject): Promise<void> {
     listEnvironmentPresets(project.id),
   ]);
 
-  for (const asset of assets) {
-    try {
-      await deleteObject(ref(storage, asset.storagePath));
-    } catch {
-      // Ignore already missing Storage object
+  const ops: FirestoreBatchOp[] = [];
+  const storagePathsToDelete: Array<string | undefined> = [
+    project.primaryStoragePath,
+    project.floorSettings?.customTextureStoragePath,
+    project.platformSettings?.customTextureStoragePath,
+    project.wallSettings?.customTextureStoragePath,
+    project.sceneBackdropSettings?.customImageStoragePath,
+    ...assets.map((a) => a.storagePath),
+    ...items.map((i) => i.storagePath),
+    ...galleryImages.map((g) => g.storagePath),
+    ...presets.flatMap((p) => [
+      p.floorSettings?.customTextureStoragePath,
+      p.platformSettings?.customTextureStoragePath,
+      p.wallSettings?.customTextureStoragePath,
+      p.sceneBackdropSettings?.customImageStoragePath,
+    ]),
+  ];
+
+  assets.forEach((a) =>
+    ops.push({ type: 'delete', ref: doc(db, 'projects', project.id, 'assets', a.id) }),
+  );
+  items.forEach((i) =>
+    ops.push({ type: 'delete', ref: doc(db, 'projects', project.id, 'items', i.id) }),
+  );
+  folders.forEach((f) =>
+    ops.push({ type: 'delete', ref: doc(db, 'projects', project.id, 'folders', f.id) }),
+  );
+  galleryImages.forEach((g) =>
+    ops.push({ type: 'delete', ref: doc(db, 'projects', project.id, 'galleryImages', g.id) }),
+  );
+  presets.forEach((p) =>
+    ops.push({ type: 'delete', ref: doc(db, 'projects', project.id, 'presets', p.id) }),
+  );
+
+  let pubRefToDelete: DocumentReference | null = null;
+  if (project.shareId) {
+    const [pubSnap, pubAssets, pubFolders, pubItems] = await Promise.all([
+      getDoc(doc(db, 'publishedProjects', project.shareId)),
+      getDocs(
+        query(
+          collection(db, 'publishedProjects', project.shareId, 'assets'),
+          where('ownerId', '==', uid),
+          limit(500),
+        ),
+      ),
+      getDocs(
+        query(
+          collection(db, 'publishedProjects', project.shareId, 'folders'),
+          where('ownerId', '==', uid),
+          limit(500),
+        ),
+      ),
+      getDocs(
+        query(
+          collection(db, 'publishedProjects', project.shareId, 'items'),
+          where('ownerId', '==', uid),
+          limit(500),
+        ),
+      ),
+    ]);
+    if (pubSnap.exists()) {
+      const pubData = pubSnap.data() as PublishedProject;
+      storagePathsToDelete.push(
+        pubData.primaryStoragePath,
+        pubData.floorSettings?.customTextureStoragePath,
+        pubData.platformSettings?.customTextureStoragePath,
+        pubData.wallSettings?.customTextureStoragePath,
+        pubData.sceneBackdropSettings?.customImageStoragePath,
+      );
+      pubRefToDelete = doc(db, 'publishedProjects', project.shareId);
     }
+    pubAssets.docs.forEach((d) => {
+      const data = d.data() as SavedProjectAsset;
+      storagePathsToDelete.push(data.storagePath);
+      ops.push({ type: 'delete', ref: d.ref });
+    });
+    pubFolders.docs.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
+    pubItems.docs.forEach((d) => {
+      const data = d.data() as FolderItem;
+      storagePathsToDelete.push(data.storagePath);
+      ops.push({ type: 'delete', ref: d.ref });
+    });
   }
-  for (const item of items) {
-    if (item.storagePath) {
-      try {
-        await deleteObject(ref(storage, item.storagePath));
-      } catch {
-        // Ignore missing Storage object
-      }
-    }
+
+  // Delete parent documents strictly in the final position so subcollections are removed first
+  if (pubRefToDelete) {
+    ops.push({ type: 'delete', ref: pubRefToDelete });
   }
-  for (const img of galleryImages) {
-    if (img.storagePath) {
-      try {
-        await deleteObject(ref(storage, img.storagePath));
-      } catch {
-        // Ignore missing Storage object
-      }
-    }
-  }
+  ops.push({ type: 'delete', ref: doc(db, 'projects', project.id) });
 
   try {
-    const batch = writeBatch(db);
-    assets.forEach((a) => batch.delete(doc(db, 'projects', project.id, 'assets', a.id)));
-    items.forEach((i) => batch.delete(doc(db, 'projects', project.id, 'items', i.id)));
-    folders.forEach((f) => batch.delete(doc(db, 'projects', project.id, 'folders', f.id)));
-    galleryImages.forEach((g) =>
-      batch.delete(doc(db, 'projects', project.id, 'galleryImages', g.id)),
-    );
-    presets.forEach((p) => batch.delete(doc(db, 'projects', project.id, 'presets', p.id)));
-    batch.delete(doc(db, 'projects', project.id));
-
-    if (project.shareId) {
-      const uid = auth.currentUser?.uid || '';
-      const [pubAssets, pubFolders, pubItems] = await Promise.all([
-        getDocs(
-          query(
-            collection(db, 'publishedProjects', project.shareId, 'assets'),
-            where('ownerId', '==', uid),
-            limit(200),
-          ),
-        ),
-        getDocs(
-          query(
-            collection(db, 'publishedProjects', project.shareId, 'folders'),
-            where('ownerId', '==', uid),
-            limit(200),
-          ),
-        ),
-        getDocs(
-          query(
-            collection(db, 'publishedProjects', project.shareId, 'items'),
-            where('ownerId', '==', uid),
-            limit(500),
-          ),
-        ),
-      ]);
-      pubAssets.docs.forEach((d) => batch.delete(d.ref));
-      pubFolders.docs.forEach((d) => batch.delete(d.ref));
-      pubItems.docs.forEach((d) => batch.delete(d.ref));
-      batch.delete(doc(db, 'publishedProjects', project.shareId));
-    }
-
-    await batch.commit();
+    await commitFirestoreBatchChunks(ops);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `projects/${project.id}`);
   }
+
+  await deleteStoragePathsBestEffort(storagePathsToDelete);
 }

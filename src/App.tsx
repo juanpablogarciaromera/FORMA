@@ -11,7 +11,7 @@ import ModelUploadDrawer, { type DrawerTab } from './components/ModelUploadDrawe
 import OpenProjectPage from './components/OpenProjectPage';
 import PublicProjectPage from './components/PublicProjectPage';
 import UploadPage from './components/UploadPage';
-import { auth, signInWithGoogle, signOutUser } from './lib/firebase';
+import { auth, getSafeErrorMessage, signInWithGoogle, signOutUser } from './lib/firebase';
 import {
   BlobUrlRegistry,
   classifyFilesToBundle,
@@ -148,7 +148,7 @@ function FormaStudioApp() {
       const items = await listUserProjects();
       setSavedProjects(items);
     } catch (err) {
-      console.error('Error al listar proyectos:', err);
+      console.error('Error al listar proyectos:', getSafeErrorMessage(err, 'Error al listar proyectos.'));
     } finally {
       setIsLoadingProjects(false);
     }
@@ -196,7 +196,7 @@ function FormaStudioApp() {
         setTransformSettings(DEFAULT_TRANSFORM_SETTINGS);
         return bundle;
       } catch (err) {
-        setLoadError(err instanceof Error ? err.message : String(err));
+        setLoadError(getSafeErrorMessage(err, 'No se pudo cargar el modelo 3D.'));
         return undefined;
       } finally {
         setIsLoading(false);
@@ -249,7 +249,7 @@ function FormaStudioApp() {
         );
         await refreshProjects();
       } catch (err) {
-        setSaveError(err instanceof Error ? err.message : String(err));
+        setSaveError(getSafeErrorMessage(err, 'No se pudo guardar el proyecto en Firebase.'));
       } finally {
         setIsSaving(false);
       }
@@ -355,7 +355,7 @@ function FormaStudioApp() {
         setDrawerOpen(false);
         navigate(targetRoute);
       } catch (err) {
-        setLoadError(err instanceof Error ? err.message : String(err));
+        setLoadError(getSafeErrorMessage(err, 'No se pudo abrir el proyecto guardado.'));
       } finally {
         setIsLoading(false);
       }
@@ -383,7 +383,7 @@ function FormaStudioApp() {
         await setProjectVisibility(project.id, !project.isPublic);
         await refreshProjects();
       } catch (err) {
-        setSaveError(err instanceof Error ? err.message : String(err));
+        setSaveError(getSafeErrorMessage(err, 'No se pudo actualizar la visibilidad del proyecto.'));
       }
     },
     [refreshProjects],
@@ -399,7 +399,7 @@ function FormaStudioApp() {
         }
         await refreshProjects();
       } catch (err) {
-        setSaveError(err instanceof Error ? err.message : String(err));
+        setSaveError(getSafeErrorMessage(err, 'No se pudo eliminar el proyecto.'));
       }
     },
     [activeProjectId, refreshProjects],
@@ -428,6 +428,16 @@ function FormaStudioApp() {
       }
     },
     [activeProjectId],
+  );
+
+  const handleBatchModelStateChange = useCallback(
+    (nextUnit: SourceUnit, nextScale: number, nextTransform: ModelTransformSettings) => {
+      setSourceUnit(nextUnit);
+      setScaleFactor(nextScale);
+      setTransformSettings(nextTransform);
+      handleTransformOrScalePersist(nextUnit, nextScale, nextTransform);
+    },
+    [handleTransformOrScalePersist],
   );
 
   const handleValidateFormat = useCallback(
@@ -467,7 +477,7 @@ function FormaStudioApp() {
           label: format.toUpperCase(),
           passed: false,
           durationMs: Math.round(performance.now() - start),
-          error: err instanceof Error ? err.message : String(err),
+          error: getSafeErrorMessage(err, 'No se pudo validar este formato.'),
         };
         setValidationResults((prev) => ({ ...prev, [format]: result }));
         return result;
@@ -619,6 +629,7 @@ function FormaStudioApp() {
               DEFAULT_TRANSFORM_SETTINGS,
             );
           }}
+          onBatchModelStateChange={handleBatchModelStateChange}
           onRefreshProjects={refreshProjects}
         />
       )}
