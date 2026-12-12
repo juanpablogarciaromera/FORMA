@@ -66,6 +66,28 @@ import {
 
 export const FIRESTORE_BATCH_LIMIT = 400;
 
+export const STORAGE_UPLOAD_LIMITS = {
+  imageBytes: 25 * 1024 * 1024,
+  documentBytes: 100 * 1024 * 1024,
+  modelAssetBytes: 250 * 1024 * 1024,
+} as const;
+
+export function assertFileWithinStorageLimit(
+  fileName: string,
+  sizeBytes: number,
+  maxBytes: number,
+): void {
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
+    throw new Error(`El archivo "${fileName}" está vacío y no puede subirse.`);
+  }
+  if (sizeBytes > maxBytes) {
+    const maxMb = Math.round(maxBytes / (1024 * 1024));
+    throw new Error(
+      `El archivo "${fileName}" supera el límite máximo permitido de ${maxMb} MB.`,
+    );
+  }
+}
+
 export type FirestoreBatchOp =
   | { type: 'set'; ref: DocumentReference; data: Record<string, unknown> }
   | { type: 'update'; ref: DocumentReference; data: Record<string, unknown> }
@@ -356,6 +378,7 @@ export async function uploadCustomFloorTexture(
     throw new Error('Iniciá sesión para subir la textura de piso personalizada a Storage.');
   }
 
+  assertFileWithinStorageLimit(file.name, file.size, STORAGE_UPLOAD_LIMITS.imageBytes);
   const dims = await readImageDimensions(file);
   const safeName = file.name.replace(/[^a-zA-Z0-9._\-]/g, '_').slice(0, 120);
   const storagePath = `users/${user.uid}/projects/${projectId}/environment/floor/${Date.now().toString(36)}_${safeName}`;
@@ -640,6 +663,7 @@ export async function uploadGalleryImage(
     throw new Error('Iniciá sesión para guardar imágenes en MY GALLERY.');
   }
 
+  assertFileWithinStorageLimit(file.name, file.size, STORAGE_UPLOAD_LIMITS.imageBytes);
   const imageId = makeSafeId('gal');
   const safeName = file.name.replace(/[^a-zA-Z0-9._\-]/g, '_').slice(0, 120);
   const storagePath = `users/${user.uid}/projects/${projectId}/gallery/${imageId}_${safeName}`;
@@ -881,6 +905,13 @@ export async function saveModelProjectToFirebase(
   const storagePrefix = `users/${user.uid}/projects/${projectId}`;
 
   const allLocalAssets = [input.bundle.primaryAsset, ...input.bundle.companions];
+  for (const local of allLocalAssets) {
+    assertFileWithinStorageLimit(
+      local.relativePath,
+      local.sizeBytes,
+      STORAGE_UPLOAD_LIMITS.modelAssetBytes,
+    );
+  }
   const totalBytes = Math.max(
     1,
     allLocalAssets.reduce((sum, item) => sum + item.sizeBytes, 0),
@@ -1264,6 +1295,13 @@ export async function replaceProjectModelAssets(
   const oldAssets = await fetchProjectAssets(projectId);
   const protectedPaths = await getPublishedProtectedAssetPaths(projectId, user.uid);
   const allLocalAssets = [bundle.primaryAsset, ...bundle.companions];
+  for (const local of allLocalAssets) {
+    assertFileWithinStorageLimit(
+      local.relativePath,
+      local.sizeBytes,
+      STORAGE_UPLOAD_LIMITS.modelAssetBytes,
+    );
+  }
   const totalBytes = Math.max(
     1,
     allLocalAssets.reduce((sum, item) => sum + item.sizeBytes, 0),
@@ -1486,6 +1524,7 @@ export async function uploadFolderFileItem(
   const user = auth.currentUser;
   if (!user) throw new Error('Sesión requerida.');
 
+  assertFileWithinStorageLimit(file.name, file.size, STORAGE_UPLOAD_LIMITS.documentBytes);
   const itemId = makeSafeId('itm');
   const safeName = file.name.replace(/[^a-zA-Z0-9._\-]/g, '_').slice(0, 120);
   const storagePath = `users/${user.uid}/projects/${projectId}/docs/${folderId}/${itemId}_${safeName}`;
@@ -1618,6 +1657,11 @@ export async function replaceFolderItemFile(
   const user = auth.currentUser;
   if (!user) throw new Error('Sesión requerida.');
 
+  assertFileWithinStorageLimit(
+    newFile.name,
+    newFile.size,
+    STORAGE_UPLOAD_LIMITS.documentBytes,
+  );
   const safeName = newFile.name.replace(/[^a-zA-Z0-9._\-]/g, '_').slice(0, 120);
   const newStoragePath = `users/${user.uid}/projects/${projectId}/docs/${item.folderId}/${item.id}_${Date.now().toString(36)}_${safeName}`;
   const mimeType = (newFile.type || (newType === 'pdf' ? 'application/pdf' : 'image/png')).slice(

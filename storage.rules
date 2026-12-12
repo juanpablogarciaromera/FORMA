@@ -38,7 +38,7 @@ service firebase.storage {
         && request.resource.size <= 250 * 1024 * 1024
         && (
           request.resource.contentType == null
-          || request.resource.contentType.matches('^(model/.*|application/octet-stream|application/json|application/sla|application/vnd\\.ms-pki\\.stl|text/plain|image/(png|jpeg|jpg|webp|bmp|gif|tga|x-tga))$')
+          || request.resource.contentType.matches('^(model/.*|application/octet-stream|application/json|application/sla|application/vnd\\.ms-pki\\.stl|text/plain|image/(png|jpeg|jpg|webp|bmp|gif|tga|x-tga|x-targa))$')
         );
     }
 

@@ -156,6 +156,17 @@ function expandBilingualQuery(raw: string): { raw: string; english: string; toke
 
 let polyHavenCache: { fetchedAt: number; data: Record<string, PolyHavenAssetEntry> } | null = null;
 const polyHavenDiffuseCache = new Map<string, string>();
+const MAX_DIFFUSE_CACHE_ENTRIES = 1000;
+
+function setPolyHavenDiffuseCache(assetId: string, url: string): void {
+  if (polyHavenDiffuseCache.size >= MAX_DIFFUSE_CACHE_ENTRIES && !polyHavenDiffuseCache.has(assetId)) {
+    const oldestKey = polyHavenDiffuseCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      polyHavenDiffuseCache.delete(oldestKey);
+    }
+  }
+  polyHavenDiffuseCache.set(assetId, url);
+}
 
 async function getPolyHavenCatalog(): Promise<Record<string, PolyHavenAssetEntry>> {
   const now = Date.now();
@@ -200,7 +211,7 @@ async function resolvePolyHavenDiffuse(assetId: string): Promise<string | null> 
       files.Albedo?.['1k']?.jpg?.url ||
       files.Diffuse?.['2k']?.jpg?.url;
     if (candidate && /^https:\/\//i.test(candidate)) {
-      polyHavenDiffuseCache.set(assetId, candidate);
+      setPolyHavenDiffuseCache(assetId, candidate);
       return candidate;
     }
     return null;
@@ -496,10 +507,185 @@ async function assertSafeExternalHttpsUrl(rawUrl: string): Promise<URL> {
   return parsed;
 }
 
+const MAX_PROXY_IMAGE_BYTES = 25 * 1024 * 1024;
+const MAX_PROXY_REDIRECTS = 3;
+
+function createSlidingRateLimiter(options: {
+  windowMs: number;
+  maxRequests: number;
+  maxTrackedKeys?: number;
+}) {
+  const hits = new Map<string, number[]>();
+  const maxKeys = options.maxTrackedKeys ?? 2000;
+
+  return (req: Request, res: Response, next: () => void) => {
+    const now = Date.now();
+    const cutoff = now - options.windowMs;
+    const clientKey = req.ip || req.socket.remoteAddress || 'unknown';
+
+    const existing = hits.get(clientKey) ?? [];
+    const recent = existing.filter((ts) => ts > cutoff);
+
+    if (recent.length >= options.maxRequests) {
+      const oldest = recent[0] ?? now;
+      const retryAfterSec = Math.max(1, Math.ceil((oldest + options.windowMs - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({
+        error: 'Demasiadas solicitudes en poco tiempo. Esperá unos segundos e intentá nuevamente.',
+      });
+      return;
+    }
+
+    recent.push(now);
+    hits.set(clientKey, recent);
+
+    if (hits.size > maxKeys) {
+      for (const [key, timestamps] of hits) {
+        if (timestamps.every((ts) => ts <= cutoff)) {
+          hits.delete(key);
+        }
+        if (hits.size <= maxKeys) break;
+      }
+      while (hits.size > maxKeys) {
+        const oldestKey = hits.keys().next().value;
+        if (oldestKey === undefined) break;
+        hits.delete(oldestKey);
+      }
+    }
+
+    next();
+  };
+}
+
+class ProxyHttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function readStreamWithByteLimit(
+  body: ReadableStream<Uint8Array>,
+  maxBytes: number,
+  controller: AbortController,
+): Promise<Buffer> {
+  const reader = body.getReader();
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        controller.abort();
+        await reader.cancel().catch(() => undefined);
+        throw new ProxyHttpError(413, 'La imagen supera el límite de 25 MB.');
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return Buffer.concat(chunks, totalBytes);
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function fetchSafeRemoteImage(
+  initialUrl: string,
+): Promise<{ contentType: string; buffer: Buffer }> {
+  let currentUrl = initialUrl;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+
+  try {
+    for (let hop = 0; hop <= MAX_PROXY_REDIRECTS; hop++) {
+      const safeUrl = await assertSafeExternalHttpsUrl(currentUrl);
+      const upstream = await fetch(safeUrl.toString(), {
+        headers: {
+          'User-Agent': USER_AGENT,
+          Accept: 'image/webp,image/png,image/jpeg,image/*,*/*;q=0.8',
+        },
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+
+      if (upstream.status >= 300 && upstream.status < 400) {
+        const location = upstream.headers.get('location');
+        await upstream.body?.cancel().catch(() => undefined);
+        if (!location) {
+          throw new ProxyHttpError(502, 'Redirección remota inválida.');
+        }
+        if (hop >= MAX_PROXY_REDIRECTS) {
+          throw new ProxyHttpError(502, 'Demasiadas redirecciones al descargar la imagen.');
+        }
+        currentUrl = new URL(location, safeUrl).toString();
+        continue;
+      }
+
+      if (!upstream.ok) {
+        await upstream.body?.cancel().catch(() => undefined);
+        throw new ProxyHttpError(
+          upstream.status,
+          `No se pudo descargar la imagen (${upstream.status}).`,
+        );
+      }
+
+      const contentType = (upstream.headers.get('content-type') || '')
+        .split(';')[0]
+        .trim()
+        .toLowerCase();
+      if (!contentType.startsWith('image/') || contentType === 'image/svg+xml') {
+        await upstream.body?.cancel().catch(() => undefined);
+        throw new ProxyHttpError(
+          415,
+          'El recurso remoto no es una imagen raster válida (PNG/JPG/WEBP).',
+        );
+      }
+
+      const declaredLength = Number(upstream.headers.get('content-length') || 0);
+      if (declaredLength > MAX_PROXY_IMAGE_BYTES) {
+        await upstream.body?.cancel().catch(() => undefined);
+        throw new ProxyHttpError(413, 'La imagen supera el límite de 25 MB.');
+      }
+
+      if (!upstream.body) {
+        throw new ProxyHttpError(502, 'La respuesta remota no contiene datos de imagen.');
+      }
+
+      const buffer = await readStreamWithByteLimit(
+        upstream.body,
+        MAX_PROXY_IMAGE_BYTES,
+        controller,
+      );
+      if (buffer.byteLength === 0) {
+        throw new ProxyHttpError(502, 'La imagen remota devolvió un archivo vacío.');
+      }
+      return { contentType, buffer };
+    }
+
+    throw new ProxyHttpError(502, 'Demasiadas redirecciones al descargar la imagen.');
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function createApp() {
   const app = express();
+  app.set('trust proxy', 1);
 
-  app.get('/api/web-search', async (req: Request, res: Response) => {
+  const webSearchRateLimiter = createSlidingRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 45,
+  });
+  const imageProxyRateLimiter = createSlidingRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 90,
+  });
+
+  app.get('/api/web-search', webSearchRateLimiter, async (req: Request, res: Response) => {
     const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
     const rawKind = typeof req.query.kind === 'string' ? req.query.kind : 'all';
     const kind =
@@ -581,7 +767,7 @@ async function createApp() {
     }
   });
 
-  app.get('/api/image-proxy', async (req: Request, res: Response) => {
+  app.get('/api/image-proxy', imageProxyRateLimiter, async (req: Request, res: Response) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     if (!rawUrl || rawUrl.length > 2048) {
       res.status(400).json({ error: 'URL requerida.' });
@@ -589,55 +775,14 @@ async function createApp() {
     }
 
     try {
-      const safeUrl = await assertSafeExternalHttpsUrl(rawUrl);
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 12000);
-
-      try {
-        const upstream = await fetch(safeUrl.toString(), {
-          headers: {
-            'User-Agent': USER_AGENT,
-            Accept: 'image/webp,image/png,image/jpeg,image/*,*/*;q=0.8',
-          },
-          redirect: 'follow',
-          signal: controller.signal,
-        });
-
-        if (upstream.url) {
-          await assertSafeExternalHttpsUrl(upstream.url);
-        }
-        if (!upstream.ok) {
-          res.status(upstream.status).json({ error: `No se pudo descargar la imagen (${upstream.status}).` });
-          return;
-        }
-
-        const contentType = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-        if (!contentType.startsWith('image/') || contentType === 'image/svg+xml') {
-          res.status(415).json({ error: 'El recurso remoto no es una imagen raster válida (PNG/JPG/WEBP).' });
-          return;
-        }
-
-        const declaredLength = Number(upstream.headers.get('content-length') || 0);
-        if (declaredLength > 25 * 1024 * 1024) {
-          res.status(413).json({ error: 'La imagen supera el límite de 25 MB.' });
-          return;
-        }
-
-        const arrayBuf = await upstream.arrayBuffer();
-        if (arrayBuf.byteLength > 25 * 1024 * 1024) {
-          res.status(413).json({ error: 'La imagen supera el límite de 25 MB.' });
-          return;
-        }
-
-        res.setHeader('Content-Type', contentType);
-        res.setHeader('Cache-Control', 'public, max-age=86400');
-        res.setHeader('Access-Control-Allow-Origin', '*');
-        res.send(Buffer.from(arrayBuf));
-      } finally {
-        clearTimeout(timeout);
-      }
+      const { contentType, buffer } = await fetchSafeRemoteImage(rawUrl);
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.send(buffer);
     } catch (err) {
-      res.status(400).json({
+      const status = err instanceof ProxyHttpError ? err.status : 400;
+      res.status(status).json({
         error: err instanceof Error ? err.message : 'No se pudo obtener la imagen remota.',
       });
     }
